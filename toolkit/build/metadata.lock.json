@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "review": "CC0 source metadata verified on 2026-12-27. TIFF resolution and timestamps, sRGB IEC61966-2.1 profile, upstream software name and colour space. No contact or location fields. Blender-generated TIFF block contains only X and Y resolution of 72/1.",
+  "resolutionOnly": "bac3a1a58a16fd3148097ebe3f45648d02a89abcae7be4c8d625e0a926782b62",
+  "images": {
+    "56bd8e591a3db579846fcb5185f60b0651e0bd4ea85c3529c339e6746243c9cf": {
+      "name": "asphalt_02-arm.jpg",
+      "exif": "a71d2aa6b97b1fc450ff15ad026e00bc6d3cbbec4aece7aab8135c760b0758cc"
+    },
+    "69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f": {
+      "name": "fine_grained_wood-arm.jpg",
+      "exif": "35b3ac0cf143ec92ca3648f4bba805d924d0ae2fedff28db7d899ffa2052a05d"
+    },
+    "0feeee077170b08bf56e1027a8aa67ad3c89648ba6dd202cf7544f82103a8e22": {
+      "name": "grey_plaster_02-arm.jpg",
+      "exif": "1137d5b3dddd1490e76d252684a63ff81c4126e6c607a716bf6dfc1157318537"
+    },
+    "7240e55cfc662ea403600fc7d5143f72983fbe8098d55fc6ccae75d21421dce4": {
+      "name": "mossy_stone_wall-Diffuse.jpg",
+      "exif": "b6a8dade0d005c632501fbaed29a282ca87f1b975c92d5006125d19ff8d68b9d",
+      "iptc": "0cade99807a2f5c081e13fac2007cfb2f71f066d859c0a55452f0ccf472984de"
+    },
+    "e159e429269bc933743ee47051b4081261e6131e994242bf26e05ab0a0df4542": {
+      "name": "mossy_stone_wall-nor_gl.jpg",
+      "exif": "b6a8dade0d005c632501fbaed29a282ca87f1b975c92d5006125d19ff8d68b9d",
+      "iptc": "0cade99807a2f5c081e13fac2007cfb2f71f066d859c0a55452f0ccf472984de"
+    },
+    "c76fd89a80b95a1daa63af4b467a97117322207a04f7d59b86a5db160bbe8001": {
+      "name": "mossy_stone_wall-arm.jpg",
+      "exif": "b27c775997ac7068a6846c3f98c3ccce0a3a255b560908d28ebe7a09c13bcf2a"
+    },
+    "3d64915bf2898e6068fa4a55f9ffdd3361170265b47e145852eb3ef5e6196560": {
+      "name": "rough_wood-arm.jpg",
+      "exif": "6b6490fe44bba3633a1aa593eb5f9ca92a64573285bf554a61520a64e3699714"
+    },
+    "628b7b1c5cde826f35fb88315dc7ff1dc560cce91b4f9f38c483e17532552d96": {
+      "name": "seaworn_stone_tiles-Diffuse.jpg",
+      "exif": "86d264541c8f3d938e17bc5f047b13e4e3d3057317c16afeb379fefbe45c8f87",
+      "icc": "62765874d5cffa56b46e042bfcbbea755845fca491d336b782f2f119ad156552"
+    },
+    "0c696f41536c4e2701e154dbb949864eefd9b7e535baf8da47d9158465e206cb": {
+      "name": "seaworn_stone_tiles-nor_gl.jpg",
+      "exif": "86d264541c8f3d938e17bc5f047b13e4e3d3057317c16afeb379fefbe45c8f87",
+      "icc": "62765874d5cffa56b46e042bfcbbea755845fca491d336b782f2f119ad156552"
+    },
+    "deb935a6e4f2cbe86e7e30d7b9a802b86199e4b8ddbca70f005eb53dd0a5324f": {
+      "name": "seaworn_stone_tiles-arm.jpg",
+      "exif": "1749ec67bbaf1ff4d776ac702933209bce286fea73e5439d3907055ea94d3073"
+    }
+  }
+}

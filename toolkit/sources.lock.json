@@ -1,0 +1,74 @@
+{
+  "ffmpeg.zip": {
+    "version": "9.1",
+    "url": "https://codeload.github.com/FFmpeg/FFmpeg/zip/refs/tags/n9.1",
+    "license": "GPL-2.0-or-later",
+    "terms": "FFmpeg-n9.1/COPYING.GPLv2",
+    "purpose": "CPU codec tools",
+    "bytes": 23894019,
+    "sha256": "63a78a99257c4f333e7ba53070bfa6d87db06ae677d395d0c344e3bf7de0c1ab"
+  },
+  "x264.zip": {
+    "version": "31e19f92f00c7003fa115047ce50978bc98c3a0d",
+    "url": "https://codeload.github.com/mirror/x264/zip/31e19f92f00c7003fa115047ce50978bc98c3a0d",
+    "license": "GPL-2.0-or-later",
+    "terms": "x264-31e19f92f00c7003fa115047ce50978bc98c3a0d/COPYING",
+    "purpose": "AVC",
+    "bytes": 1111940,
+    "sha256": "c6b0de578e440f040b9972e087d017f846e5dd86f60e087f2eb8b0b6ed8c0382"
+  },
+  "zlib.zip": {
+    "version": "1.4",
+    "url": "https://codeload.github.com/madler/zlib/zip/refs/tags/v1.4",
+    "license": "Zlib",
+    "terms": "zlib-1.4/LICENSE",
+    "purpose": "PNG",
+    "bytes": 1678013,
+    "sha256": "64f72be1b529f25bfb3f004f9a0ef8d1e51ebc36ca13fe383af1d5ee51cb7010"
+  },
+  "make.zst": {
+    "version": "4.4.1-3",
+    "url": "https://repo.msys2.org/msys/x86_64/make-4.4.1-3-x86_64.pkg.tar.zst",
+    "license": "GPL-3.0-or-later",
+    "terms": "https://www.gnu.org/licenses/gpl-3.0.html",
+    "purpose": "compile",
+    "bytes": 514683,
+    "sha256": "af0bdba17f06fe037f0194069adaa31a8fe45f1a11381501896aea1fae37bd5d"
+  },
+  "pkgconf.zst": {
+    "version": "3.0.11-1",
+    "url": "https://repo.msys2.org/msys/x86_64/pkgconf-3.0.11-1-x86_64.pkg.tar.zst",
+    "license": "ISC",
+    "terms": "https://packages.msys2.org/package/pkgconf",
+    "purpose": "build flags",
+    "bytes": 121011,
+    "sha256": "7a0ab528bac969e66d65f3a0a510cbc85dad3d8a201b421aab94c485a8eb9022"
+  },
+  "mpfb.zip": {
+    "version": "d0a32e57a7f915cb2f2b95410e2117648c7bbb7e",
+    "url": "https://codeload.github.com/makehumancommunity/mpfb2/zip/d0a32e57a7f915cb2f2b95410e2117648c7bbb7e",
+    "license": "GPL-3.0-or-later AND CC0-1.0",
+    "terms": "LICENSE.CODE.md + LICENSE.ASSETS.md",
+    "purpose": "MPFB 2.0.18, optional isolated Blender add-on. Core assets CC0",
+    "bytes": 45813741,
+    "sha256": "b50c69cea33cce250ca49d838079904da7fb84a21943f3cb7fc5a9bb3e0165f8"
+  },
+  "cc0.zip": {
+    "version": "SHA-256",
+    "url": "https://files.makehumancommunity.org/asset_packs/makehuman_system_assets/makehuman_system_assets_cc0.zip",
+    "license": "CC0-1.0",
+    "terms": "https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html",
+    "purpose": "Selected clothing, eyes and skin",
+    "bytes": 280737770,
+    "sha256": "b542127a8e25547c7c29c19f2d1d2adb9a664c80396ecd694095dbc8028a0107"
+  },
+  "basisu.zip": {
+    "version": "323239a6a5ffa57d6570cfc403be99156e33a8b0",
+    "url": "https://codeload.github.com/BinomialLLC/basis_universal/zip/323239a6a5ffa57d6570cfc403be99156e33a8b0",
+    "sha256": "b259efafc9264dc693b0f7168aad71557cf448b41fbb992222c49dc4154890ed",
+    "bytes": 104332694,
+    "license": "Apache-2.0 AND BSD-3-Clause AND MIT AND Unlicense",
+    "terms": "LICENSE, zstd/LICENSE, encoder/3rdparty and encoder/pvpngreader.cpp",
+    "purpose": "CPU UASTC 4x4 candidate; no OpenCL or libktx"
+  }
+}

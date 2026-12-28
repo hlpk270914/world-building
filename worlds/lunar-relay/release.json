@@ -1,0 +1,61 @@
+{
+  "slug": "lunar-relay",
+  "version": "v1.0.0",
+  "workflow": "1.0.0",
+  "package": "releases/world-toolkit-v1.0.0.zip",
+  "zipSha256": "ee84bb79f6a0fc25430d8a23e3f5ca4e355d347bb9cdc78df6785eabd769458b",
+  "project": [
+    {
+      "path": "assets.json",
+      "size": 3,
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+    },
+    {
+      "path": "intent.md",
+      "size": 327,
+      "sha256": "f3a5a4cf370065294c0d36286589fc96513e5a45ab3b220ab9fff017dce19c32"
+    },
+    {
+      "path": "model.py",
+      "size": 2230,
+      "sha256": "f6c438331e3ea9cad2d46bb273dfa1e823f62c799dae3884b75ece763a1de73d"
+    },
+    {
+      "path": "process.md",
+      "size": 583,
+      "sha256": "3ac4e4e11c54a0931ce8648bfe607e2837cdd9c36603fead1ffe05a15e485c9d"
+    },
+    {
+      "path": "PROJECT.md",
+      "size": 1066,
+      "sha256": "edd7d7b8830220a7cbc8f2a86c68b8e33ad69bdf698b3d320f04934831e88528"
+    },
+    {
+      "path": "sources.json",
+      "size": 3,
+      "sha256": "37517e5f3dc66819f61f5a7bb8ace1921282415f10551d2defa5c3eb0985b570"
+    },
+    {
+      "path": "story.json",
+      "size": 110,
+      "sha256": "dc211af525f9bd5747ea3b61a51ad88c19e8267342a7105428bd27c587bfbe45"
+    },
+    {
+      "path": "world.json",
+      "size": 2215,
+      "sha256": "c600e66288f5dbf3024e935d0abcb628699377fd8d2e2c49201c2f7b6f4b69f7"
+    }
+  ],
+  "runtime": {
+    "seconds": 4,
+    "fps": 30,
+    "width": 1920,
+    "height": 1080
+  },
+  "sourceModel": "33628d53b2531c6c5d221fa0c229aeb3270712982342a499fd2c918dbfa965c8",
+  "renderTolerance": {
+    "meanAbsoluteRgb8": 1,
+    "channelShareOver2": 0.05
+  },
+  "comparison": "same camera, version, seed and GPU. Visual inspection required separately."
+}

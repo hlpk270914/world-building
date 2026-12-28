@@ -1,0 +1,2075 @@
+import * as T from 'three'
+import {atmosphere} from './program.mjs'
+import {ambientCode} from './contact'
+import {CSM} from 'three/examples/jsm/csm/CSM.js'
+import {noise,sky,eachMesh} from './core'
+import type {Context,Weather} from './core'
+const sat=(t:number)=>Math.max(0,Math.min(1,t))
+export function lighting(ctx:Context,occlusion:any){
+ const {scene,cam,hemi,sun,config,gradient,gray}=ctx
+ const times=config.bounce.states as [number,number,number[],number][]
+ const daySky=new T.Color(config.light.sky),floor=new T.Color(config.light.fill),nightSky=new T.Color('#6686af')
+ const direct=new T.Color(),upper=new T.Color(),toward=new T.Vector3()
+ const sunPath=new T.Vector3(),moonPath=new T.Vector3()
+ const flight={day:1,electric:0,open:true,warm:1,guests:0,cloud:.2,sun:toward,light:direct,sky:upper}
+ const csm=ctx.skipCascades?null:new CSM({camera:cam,parent:scene,cascades:2,mode:'practical',maxFar:25,
+   shadowMapSize:2048,shadowBias:-.000118,lightDirection:new T.Vector3(-1,-2,1).normalize(),lightIntensity:2.1,lightNear:.36,lightFar:77,lightMargin:19})
+ if(csm){
+   csm.fade=true
+   csm.lights.forEach((l,i)=>{l.shadow.normalBias=i?.021:.006;l.shadow.radius=1.66})
+   scene.remove(sun,sun.target)
+ }
+ const meta=gradient!.metadata
+ const [nx,ny,nz]=meta.shape
+ const bits=new Uint16Array(gradient!.field.length)
+ for(let i=0;i<bits.length;i++)bits[i]=T.DataUtils.toHalfFloat(gradient!.field[i])
+ if(meta.coefficients?.join('/')!=='mean/2x/2y/2z'||bits.length!==16*nx*ny*nz*times.length)throw Error('invalid directional light atlas')
+ const gl=ctx.renderer.getContext() as WebGL2RenderingContext
+ if(Math.max(nx,ny*4,nz*times.length)>gl.getParameter(gl.MAX_3D_TEXTURE_SIZE))throw Error('3D texture size limit')
+ const field=new T.Data3DTexture(bits,nx,ny*4,nz*times.length)
+ field.type=T.HalfFloatType;field.format=T.RGBAFormat;field.unpackAlignment=1
+ field.minFilter=field.magFilter=T.LinearFilter;field.needsUpdate=true
+ ctx.textures.field=field
+ const pupil=ctx.motion?.attention?.pupilUV||{l:[.292061,.290020],r:[.707834,.70206]}
+ const uniforms={
+   wbFootings:{value:ctx.textures.occlusion},wbField:{value:field},wbCell:{value:new T.Vector3(nx,ny,nz)},wbLo:{value:new T.Vector3().fromArray(meta.min)},wbHi:{value:new T.Vector3().fromArray(meta.max)},
+   wbSlice:{value:new T.Vector4(0,1,0,times.length)},wbTime:{value:0},wbWet:{value:1},wbWear:{value:.83},wbDay:{value:1},wbWind:{value:1},wbWarm:{value:0},
+   wbApron:{value:null as T.Texture|null},wbApronMatrix:{value:new T.Matrix4()},wbApronLevel:{value:0},wbApronLive:{value:0},wbApronPass:{value:0},
+   wbPupils:{value:new T.Vector4(pupil.l[0],1-pupil.l[1],pupil.r[0],1-pupil.r[1])},
+   wbKey:{value:toward},wbLap:{value:Array.from({length:10},()=>new T.Vector4(0,0,0,0))},wbPads:{value:Array.from({length:12},()=>new T.Vector3())},wbLamp:{value:new T.Vector3()},wbToes:{value:[new T.Vector3(),new T.Vector3()]},wbFootL:{value:new T.Vector3()},wbFootR:{value:new T.Vector3()}
+ }
+ const matSky=sky(scene,`varying vec3 ray;uniform sampler2D hd;
+   uniform vec3 toward,skyTint,sunTint,sunPath,moonPath;
+   uniform float day,clock,gray,moisture;
+   ${noise}
+   void main(){
+     vec3 d=normalize(ray);
+     vec2 uv=vec2(atan(d.z,d.x)*.159154943+.5,asin(clamp(d.y,-1.,1.))*.318309886+.5);
+     vec3 atmosphere=texture2D(hd,uv+vec2(.21+clock*.00018,0.)).rgb;
+     float cosA=max(0.,dot(toward,d));
+     float rim=pow(1.-max(0.,d.y),3.);
+     vec3 evening=mix(vec3(.0017,.0047,.0138),vec3(.024,.042,.074),rim);
+     vec3 light=min(atmosphere,vec3(3.4))*(.282+.287*skyTint);
+     light*=mix(vec3(.896,.959,1.034),vec3(.473,.737,.946),smoothstep(.09,.91,d.y));
+     float daylight=smoothstep(.012,.428,day)*mix(.72,1.,day);
+     vec3 v=mix(evening,light,daylight);
+     v+=sunTint*(.26*pow(cosA,11.)+.21*pow(cosA,76.));
+     // Two layers of broken cloud. The low deck drifts faster, with
+     // darker self-shadow on the side facing away from the moving sun.
+     // Radiance only: never a wash over meshes, including distant buildings.
+     float hEdge=smoothstep(.058,.441,d.y);
+     vec2 ground=d.xz/sqrt(.013+max(0.,d.y)*max(0.,d.y));
+     vec2 drift=ground*vec2(1.03,1.72)+vec2(clock*.00317,.00183*clock);
+     mat2 curve=mat2(.882,.471,-.471,.882);
+     vec2 band=curve*drift;
+     float cirrus=fb(ground*vec2(.857,3.14)+vec2(clock*.0014,-.471));
+     float mass=fb(band+vec2(5.313,3.165));
+     vec2 curl=band*1.607+vec2(4.74,.148)+.821*mass+.263*cirrus;
+     float lobes=fb(curl);
+     float wisps=fb(curl*3.973+.787*lobes);
+     float content=.49*mass+.37*lobes+.14*wisps;
+     float level=.489-.064*moisture;
+     float wrap=smoothstep(level-.084,level+.104,content+.137*rim);
+     float thick=smoothstep(level+.008,level+.204,content);
+     float hood=fb(curl+.169*toward.xz);
+     float edge=clamp(.42+2.31*(lobes-hood)-1.03*(content-.57),.0,1.);
+     float dusk=smoothstep(.041,.236,day)*(1.-smoothstep(.229,.687,day));
+     float altitude=clamp(d.y,0.,1.);
+     float until=1.-smoothstep(.23,.82,altitude);
+     vec3 air=mix(vec3(.386,.591,.841),vec3(.056,.223,.529),altitude);
+     air*=mix(vec3(.676,.775,.994),vec3(1.),day);
+     air+=vec3(.251,.267,.283)*smoothstep(.482,.746,cirrus);
+     air+=vec3(.361,.133,.027)*dusk*until;
+     vec3 billow=mix(vec3(.853,.887,.938),vec3(.174,.234,.327),thick);
+     billow*=mix(vec3(.372,.484,.736),vec3(1.),day);
+     billow+=edge*(.713+.642*cosA)*(1.-.37*thick)*mix(vec3(.646,.742,.896),vec3(.947,.547,.28),dusk);
+     vec3 skylight=mix(air,billow,wrap);
+     float haze=1.-smoothstep(.03,.451,altitude);
+     vec3 envelope=skylight*(.764+.212*min(atmosphere,vec3(2.8)))*(.914+.31*day);
+     envelope+=skyTint*(.131+.42*haze);
+     vec3 deck=mix(evening*(.774+.481*wrap),envelope,daylight);
+     deck+=sunTint*(.17*pow(cosA,12.)+.27*pow(cosA,137.))*(1.-.651*wrap*thick);
+     v=mix(v+skyTint*(.168+.291*rim)*daylight,deck,.42+.58*hEdge);
+     // Keep the two apparent discs tied to independent orbits rather than
+     // tracing the blending direction used to stabilise the shadow cascade.
+     float solarRadius=length(d-sunPath),lunarRadius=length(d-moonPath);
+     float sigma=clamp(.55*length(fwidth(d)),.00012,.0035);
+     float sunDisc=1.-smoothstep(.0045-sigma,.0045+sigma,solarRadius);
+     float moonDisc=1.-smoothstep(.0044-sigma,.0044+sigma,lunarRadius);
+     float hazeMoon=exp(-lunarRadius*12.);
+     float eclipse=mix(1.,.042,wrap*thick);
+     float sunset=exp(-abs(sunPath.y)*6.21);
+     float solarAngle=max(.0,dot(sunPath,d));
+     vec3 peach=vec3(.433,.124,.039)*sunset*(.231+.769*solarAngle);
+     v+=peach*(.56+.44*wrap)*(.82*rim+.21*hEdge);
+     v+=vec3(1.,.844,.693)*smoothstep(-.006,.104,sunPath.y)*(.214*pow(solarAngle,125.)+1.94*pow(solarAngle,1284.)+19.*sunDisc)*eclipse;
+     float geocentric=smoothstep(.017,.32,moonPath.y)*(1.-smoothstep(.052,.41,day));
+     vec3 moonLight=mix(vec3(1.,.681,.497),vec3(.728,.817,.996),smoothstep(.102,.443,moonPath.y));
+     float penumbra=smoothstep(-.00461,.00344,d.x-moonPath.x);
+     float maria=.746+.237*vn((d.xy-moonPath.xy)*771.);
+     v+=moonLight*geocentric*(moonDisc*(.797+.31*penumbra)*maria*eclipse+.049*hazeMoon*(1.-.71*thick));
+     vec2 dust=uv*vec2(1137.,576.);
+     float star=hash12(floor(dust));
+     float spot=length(fract(dust)-.5);
+     float peak=smoothstep(.9957,.9998,star);
+     v+=vec3(.146,.151,.183)*peak*(1.-smoothstep(.01,.223,spot))*(1.-wrap*.86)*(1.-smoothstep(.06,.29,day))*smoothstep(.11,.66,d.y);
+     gl_FragColor=vec4(mix(v,vec3(.61),gray),1.);
+     #include <tonemapping_fragment>
+     #include <colorspace_fragment>
+   }`,{hd:{value:ctx.textures.hdr||new T.DataTexture(new Uint8Array([127,127,127,255]),1,1)},toward:{value:toward},sunPath:{value:sunPath},moonPath:{value:moonPath},skyTint:{value:upper},sunTint:{value:direct},day:{value:1},clock:{value:0},moisture:{value:.13},gray:{value:gray?1:0}},true)
+ let old=''
+ function update(t:number,h:number,w:Weather,quality:string){
+   const next=times.findIndex(x=>x[0]>h),i=next<0?0:next,j=(i-1+times.length)%times.length
+   const a=times[j],b=times[i],u=T.MathUtils.smoothstep(h+(h<a[0]?24:0),a[0],b[0]+(i===0?24:0))
+   const phase=Math.PI*(h-6)/12,d=Math.sin(phase),noon=Math.max(0,d)
+   const day=gray?1:a[1]+(b[1]-a[1])*u
+   flight.day=day;flight.electric=gray?0:a[3]+(b[3]-a[3])*u
+   const state=atmosphere(config,ctx.story,h)
+   flight.open=state.open;flight.warm=state.warm;flight.guests=state.guests
+   flight.electric*=state.light
+   flight.cloud=w.drizzle
+   // The night source does not flip from west to east at sunset.
+   const noonTint=new T.Color().fromArray(a[2]).lerp(new T.Color().fromArray(b[2]),u)
+   // Artistic 24-hour trajectories in local coordinates, not an ephemeris.
+   // Blend only the single key used by CSM while its intensity is low.
+   const offset=phase-(config.light.lunarDelayHours??1.46)*Math.PI/12
+   sunPath.set(-Math.cos(phase),d,.68).normalize()
+   moonPath.set(Math.cos(offset),-.846*Math.sin(offset),.619).normalize()
+   const above=T.MathUtils.smoothstep(d,-.259,.0)
+   toward.copy(moonPath).lerp(sunPath,above)
+   toward.y=Math.max(.02,toward.y);toward.normalize()
+   upper.copy(nightSky).lerp(daySky,day).multiply(noonTint)
+   direct.copy(new T.Color('#b8d5ff')).lerp(noonTint,above)
+   const strength=gray?2.6:(config.light.power*Math.pow(noon,.57)*(1-w.drizzle*.48)+.237*(1-above)*T.MathUtils.smoothstep(-.051,.164,moonPath.y))
+   if(gray){direct.set('#ffffff');toward.set(.78,1,.39).normalize()}
+   hemi.color.copy(gray?new T.Color(0xffffff):upper);hemi.groundColor.copy(floor).multiplyScalar(.34+.57*day)
+   hemi.intensity=gray?1.52:config.light.ambient*(day+.246+.344*(1-day)**1.6)
+   scene.environmentIntensity=gray?0:(config.light.environment??.45)*(.192+day*.808)
+   scene.environmentRotation.y=.21*Math.PI*2
+   if(csm){
+    csm.lightDirection.copy(toward).negate()
+    const dims=quality==='high'?[2048,1536]:[1536,1024]
+    for(const [k,l] of csm.lights.entries()){
+      l.color.copy(direct);l.intensity=strength
+      if(l.shadow.mapSize.x!==dims[k]){
+        l.shadow.map?.dispose();l.shadow.map=null
+        l.shadow.mapSize.setScalar(dims[k]);l.shadow.needsUpdate=true
+      }
+    }
+    const key=cam.aspect+' '+cam.fov.toFixed(3)+' '+quality
+    if(key!==old){csm.updateFrustums();old=key}
+    csm.update()
+   }else{sun.position.copy(toward).multiplyScalar(19.3);sun.intensity=strength;sun.color.copy(direct)}
+   direct.multiplyScalar(strength)
+   matSky.uniforms.moisture.value=w.drizzle;matSky.uniforms.day.value=day;matSky.uniforms.clock.value=t*w.wind
+   uniforms.wbSlice.value.set(j,i,u,times.length)
+   uniforms.wbTime.value=t;uniforms.wbWind.value=w.wind
+   uniforms.wbWear.value=gray?0:sat(w.wear??.83)
+   uniforms.wbWet.value=gray?0:Math.min(1,w.wet*state.wet)*(.81+.19*(1-day))
+   uniforms.wbDay.value=day;uniforms.wbWarm.value=flight.electric
+   ctx.renderer.toneMappingExposure=gray?1:config.light.exposure*(1+1.37*(1-day)**2)
+ }
+ // The bias strip folds back over the wrist. Linear UV interpolation by
+ // row index stretches a 1.35 mm stripe as far as a 14 mm return. Approximate
+ // arc length on the seam line of the sewn piece. Retain the author's UV.
+ function welt(p:T.BufferGeometry){
+  if(p.hasAttribute('_welt'))return
+  const pts=p.getAttribute('position'),uv=p.getAttribute('uv')
+  const attr=new T.BufferAttribute(new Float32Array(pts.count*3),3)
+  p.setAttribute('_welt',attr)
+  if(!uv)return
+  let low=Infinity,high=-Infinity,outboard=true,braid=true
+  for(let i=0;i<pts.count;i++){
+    const y=pts.getY(i),row=7*(1-uv.getY(i))
+    low=Math.min(low,y);high=Math.max(high,y)
+    if(Math.abs(pts.getX(i))<.28)outboard=false
+    if(Math.abs(row-Math.round(row))>.001)braid=false
+  }
+  const isBelt=!outboard&&low>.961&&high<1.015
+  if(!outboard&&!isBelt)return
+  const rows=isBelt?[0,6,25,33,39]:braid?[0,10.35,16.45,22.78,28.91,42.02,44.4,47.1]:
+    [0,7.11,12.24,25.31,30.32,31.68,33.43,36.43,37.79,40.55,45.64,48.4,54.6,59.2,66.8,76.9,91.4,115.5]
+  const width=isBelt?1028:braid?374:338
+  for(let i=0;i<pts.count;i++){
+    const row=(1-uv.getY(i))*(rows.length-1)
+    if(Math.abs(row-Math.round(row))>.001||!(Math.round(row) in rows)){attr.array.fill(0);return}
+    attr.setXYZ(i,width*uv.getX(i),rows[Math.round(row)],isBelt?3:braid?2:1)
+  }
+ }
+ function install(root:T.Object3D){
+  // This scene has a fixed set of light objects. Their position,
+  // brightness and colour are animated independently.
+  let pointCount=0
+  root.traverse(o=>{if(o instanceof T.PointLight)pointCount++})
+  const lamps={value:pointCount}
+  const seen=new Set<T.Material>()
+  eachMesh(root,o=>{
+   const m=o.material
+   if(m.name==='Indigo binding'||m.name==='Oat linen')welt(o.geometry)
+   if(seen.has(m)||!m.isMeshStandardMaterial)return
+   seen.add(m)
+   const name=m.name
+   // Give each sub-pixel strand its actual transverse width. In the
+   // shader only the integration support grows, not the nominal width.
+   let fine=false
+   const hairViewport=new T.Vector4()
+   const lock=name==='Soft black'||name==='Warm black'||name==='Dormant silver'
+   if((lock||name==='Guard hairs'||name==='Eyelashes')&&o instanceof T.SkinnedMesh){
+     const g=o.geometry,idx=g.index,uv=g.getAttribute('uv'),p=g.getAttribute('position')
+     if(!idx||!p||(!lock&&!uv))throw Error('missing fibre cross-sections')
+     const other=new Int32Array(p.count).fill(-1)
+     let regular=true
+     // Groomed hair is built as strips. Validate the two-vertex anatomical
+     // sections before relying on the artist's order. A reordered optional
+     // mesh still draws its unexpanded ribbons.
+     if(lock){
+       for(let i=0;i<idx.count;i+=3){
+         const a=idx.getX(i),b=idx.getX(i+1),c=idx.getX(i+2)
+         const lo=Math.min(a,b,c),hi=Math.max(a,b,c)
+         if((hi>>>1)-(lo>>>1)!==1){regular=false;break}
+         if((a^1)===b)other[a]=b,other[b]=a
+         else if((b^1)===c)other[b]=c,other[c]=b
+         else if((c^1)===a)other[c]=a,other[a]=c
+         else{regular=false;break}
+       }
+     }else{
+       for(let i=0;i<idx.count;i+=3)for(let j=0;j<3;j++){
+         const a=idx.getX(i+j),b=idx.getX(i+(j+1)%3)
+         if(uv.getY(a)===uv.getY(b)&&uv.getX(a)!==uv.getX(b)){
+           other[a]=b;other[b]=a
+         }
+       }
+     }
+     if(regular&&!other.includes(-1)){
+       const edge=new T.BufferAttribute(new Float32Array(p.count*4),4)
+       for(let i=0;i<p.count;i++){
+         const j=other[i]
+         edge.setXYZW(i,(p.getX(i)-p.getX(j))*.5,(p.getY(i)-p.getY(j))*.5,(p.getZ(i)-p.getZ(j))*.5,lock?(i%2?1:-1):2*uv.getX(i)-1)
+       }
+       g.setAttribute('_wbHalf',edge)
+       fine=true
+       m.alphaTest=0
+       o.onBeforeRender=renderer=>{renderer.getCurrentViewport(hairViewport)}
+     }
+   }
+   const stone=/^(slate|waterside slate|cobbles|moss|pottery|mortar)$/i.test(name)
+   const wood=/^(lattice|beam|blackwood|deck|lightwood|lacquer|pitch)$/i.test(name)
+   const clothBolt=name==='linenIndigo'||name==='linenChalk'
+   const peened=name==='peened',hemp=name==='hawser'
+   const bronze=peened||/^(copper|gold|darkBronze)$/i.test(name)
+   const silk=/^(silk|selvedge|sienna|ruby|damask|glow|linen|lampshade|canopy|Storm blue ramie|Charcoal twill|Oat linen|Indigo binding|reed|rope|Boat jacket)/i.test(name)
+   const braid=name==='Knot buttons'
+   const shoe=['Worked sole','Shoe binding','Shoes','Dark socks'].includes(name)
+   const skin=name.startsWith('Skin'),fiber=shoe||name.includes('ramie')||name.includes('twill')||name==='canopy'||name==='Boat jacket'||braid||name==='Indigo binding'||name==='Oat linen'
+   const band=name==='Oat linen'||name==='Indigo binding'
+   const flax=name==='flax'
+   const twill=name==='Charcoal twill'
+   const jacket=name==='Storm blue ramie'||name==='Boat jacket',iris=name==='Eyes',tea=name==='tea'
+   const portrait=skin&&!!m.userData.portrait
+   const micro=skin&&!!o.geometry.getAttribute('_micro_ao')
+   const ceramic=name==='china'||name==='celadon'||name==='earthenware'
+   const clay=name==='earthenware'
+   const undercoat=name==='Sable undercoat'
+   const rush=name==='Stone fern',blade=name==='fern',tuft=undercoat||['Hair','Warm black','Soft black','Dormant silver','Guard hairs'].includes(name)
+   const leaf=/fern|leav|willow|foliage/i.test(name)
+   const clayTile=/^(roof|tileEnd|shingle)$/.test(name),bark=name==='Bark',wall=name==='plaster'
+   const g=name==='glass',earth=/^(soil|twigs|mineral|tealichen)$/.test(name)
+   const prep=m.onBeforeCompile
+   if(csm)csm.setupMaterial(m)
+   const csmPrepare=csm?m.onBeforeCompile:null
+   const key=['field',fine,clothBolt?name:'',band,shoe?name:'',undercoat,tuft,name==='Hair',hemp,peened,braid,stone,wood,bronze,silk,g,earth,leaf,blade,rush,skin,fiber,jacket,twill,iris,tea,micro,portrait,flax,ceramic,clay,clayTile,bark,wall,gray,name==='selvedge',name==='silk',name==='lattice',name==='canopy',!!csm].join('/')
+   m.customProgramCacheKey=()=>key
+   m.onBeforeCompile=(code,rend)=>{
+    if(csmPrepare)csmPrepare.call(m,code,rend)
+    prep.call(m,code,rend)
+    Object.assign(code.uniforms,uniforms,occlusion.uniforms)
+    code.uniforms.wbPointCount=lamps
+    if(iris){
+      code.uniforms.wbSocket={value:m.userData.socket.inverse}
+      code.uniforms.wbBlink={value:m.userData.socket.lids}
+    }
+    if(band)code.uniforms.wbBraid={value:name==='Indigo binding'?1:0}
+    if(portrait)code.uniforms.wbCharacter={value:new T.Vector2(...m.userData.portrait)}
+    code.vertexShader=(band?'attribute vec3 _welt;\nvarying vec3 wbWelt;\n':'')+(undercoat?'attribute float _bud;\n':'')+(portrait?'attribute vec3 _rest;\n':'')+(micro?'attribute float _micro_ao;\nvarying float wbMicro;\n':'')+'varying vec2 wbTea;varying vec3 wbP;varying vec3 wbLocal;uniform float wbTime,wbWind;\n'+code.vertexShader.replace('#include <project_vertex>',`
+      wbLocal=${portrait?'_rest':'position'};
+      ${micro?'wbMicro=_micro_ao;':''}
+      ${band?'wbWelt=_welt;':''}
+      ${undercoat?'wbTea=vec2(_bud,1.);':''}
+      ${name==='Hair'||hemp||tea||iris||flax||leaf||bark||twill||jacket||shoe||band||clothBolt||name==='silk'?'wbTea=uv;':''}
+      ${blade?'transformed.x+=.018*wbWind*sin(1.116*wbTime+transformed.z*3.1+transformed.x*2.3)*smoothstep(.1,1.,1.-uv.y);':rush?'transformed.x+=.0039*wbWind*sin(2.413*wbTime+transformed.z*4.1+transformed.x*11.3)*smoothstep(.15,1.,uv.y);':leaf?'transformed.x+=.024*wbWind*sin(.922*wbTime+transformed.z*1.3+transformed.x*2.3)*smoothstep(.84,3.1,transformed.y);':''}
+      ${clothBolt?`
+        float flutter=smoothstep(.11,.96,3.07-wbLocal.y);
+        transformed.z+=flutter*wbWind*(.021*sin(wbTime*1.47+wbLocal.x*2.61)+.017*cos(wbTime*.91+wbLocal.y*6.317));
+      `:''}
+      ${name==='silk'||name==='selvedge'?`
+        float tied=1.-smoothstep(.023,.278,abs(transformed.y-2.374));
+        float fall=1.-smoothstep(1.868,3.13,transformed.y);
+        float gust=wbWind*sin(wbTime*1.16+transformed.x*3.26);
+        transformed.z+=(.009*gust+.0054*wbWind*sin(7.*transformed.y+wbTime*2.71))*(1.-tied)*fall;
+        transformed.x+=.0046*gust*fall*fall*(1.-tied);
+      `:''}
+      vec4 wbModel=vec4(transformed,1.);
+      #ifdef USE_INSTANCING
+       wbModel=instanceMatrix*wbModel;
+      #endif
+      wbP=(modelMatrix*wbModel).xyz;
+      ${fine?`
+       // A tapered strip is often narrower than one sample. Expand
+       // about its centre line by one screen pixel on either side.
+       // Position and offset are expressed in the same skinned frame.
+       vec3 fibreOffset=(bindMatrixInverse*boneMatX*bindMatrix*vec4(_wbHalf.xyz,0.)).xyz;
+       vec3 delta=(modelViewMatrix*vec4(fibreOffset,0.)).xyz;
+       vec3 centre=(modelViewMatrix*vec4(transformed-fibreOffset,1.)).xyz;
+       float distanceZ=max(.017,-centre.z);
+       vec2 projected=delta.xy+centre.xy*delta.z/distanceZ;
+       float pixelHalf=length(projected)*projectionMatrix[1][1]*max(1.,wbExtent.w)*.5/distanceZ;
+       float pad=min(64.,.97/max(.00001,pixelHalf));
+       transformed+=fibreOffset*pad;
+       wbTea=vec2(_wbHalf.w*(1.+pad),0.);
+      `:''}
+      #include <project_vertex>
+     `)
+    const common=`
+     ${micro?'varying float wbMicro;':''}
+     varying vec2 wbTea;varying vec3 wbP;varying vec3 wbLocal;
+     uniform highp sampler3D wbField;
+     uniform int wbPointCount;
+     uniform float wbApronPass;
+     ${stone&&!gray?'uniform sampler2D wbApron;uniform mat4 wbApronMatrix;uniform float wbApronLive,wbApronLevel;':''}
+     uniform vec3 wbPads[12],wbToes[2];
+     uniform vec4 wbLap[10];
+     uniform vec3 wbKey,wbCell,wbLo,wbHi,wbLamp,wbFootL,wbFootR;
+     uniform vec4 wbSlice,wbPupils;
+     ${iris?'uniform mat4 wbSocket;uniform vec2 wbBlink;':''}
+     uniform float wbTime,wbWet,wbWear,wbDay,wbWind,wbWarm;
+     ${band?'uniform float wbBraid;varying vec3 wbWelt;':''}
+     ${portrait?'uniform vec2 wbCharacter;':''}
+     ${noise}
+     ${ambientCode}
+      ${bronze&&!gray?`
+       // Smooth trilinear noise with different slice offsets. All coordinates
+       // are in metres before the material-specific frequency multipliers.
+       float castNoise(vec3 p,out vec3 slope){
+         vec3 k=floor(p),f=fract(p),rate=6.*f*(1.-f);
+         f=f*f*(3.-2.*f);
+         vec2 g0=k.xy+vec2(37.,109.)*mod(k.z,1021.);
+         vec2 g1=k.xy+vec2(37.,109.)*mod(k.z+1.,1021.);
+         vec2 s=vec2(1.,0.);
+         vec4 a=vec4(hash12(g0),hash12(g0+s),hash12(g0+s.yx),hash12(g0+1.));
+         vec4 b=vec4(hash12(g1),hash12(g1+s),hash12(g1+s.yx),hash12(g1+1.));
+         vec4 v=mix(a,b,f.z);
+         vec2 row=mix(v.xz,v.yw,f.x);
+         vec4 delta=b-a;
+         slope=rate*vec3(mix(v.y-v.x,v.w-v.z,f.y),row.y-row.x,
+           mix(mix(delta.x,delta.y,f.x),mix(delta.z,delta.w,f.x),f.y));
+         return mix(row.x,row.y,f.y);
+       }
+       float castNoise(vec3 p){vec3 unused;return castNoise(p,unused);}
+      `:''}
+      ${(twill||jacket)&&!gray?`
+       // Needle-shaped hollow and an asymmetric soft roll. x and w
+       // are distances along the cloth in metres, held in the rest pose.
+       float pinch(float x,float w){
+         vec3 t=vec3(x/w)*vec3(1.,.79,.65)+vec3(0.,1.121,-1.176);
+         vec3 r=exp(-t*t);
+         return dot(r,vec3(-1.,.732,.283));
+       }
+      `:''}
+     ${skin&&!gray?`
+      // The nail beds, joint axes and patch extents below were measured on
+      // the MPFB bind mesh in millimetres. Mirroring happens before posing.
+      void plateAt(inout vec4 bed,vec3 p,vec3 tip,vec3 axis,vec3 back,vec2 radii){
+        vec3 d=p-tip;
+        vec2 q=vec2(dot(d,cross(axis,back)),dot(d,axis))/radii;
+        float thick=dot(d,back);
+        float edge=smoothstep(-2.84,-.8,thick)*(1.-smoothstep(1.56,3.37,thick));
+        float s=dot(q,q)+.39*thick*thick;
+        if(s<bed.w)bed=vec4(q,edge,s);
+      }
+      // Return a broad perfusion map and two sets of crease depths.
+      vec3 jointAt(vec3 p,vec3 j,vec3 dir,vec3 back,float size,float tissue){
+        vec3 d=(p-j)/size;
+        float z=dot(d,back);
+        float x=dot(d,cross(dir,back));
+        float y=dot(d,dir);
+        float dome=(1.-smoothstep(5.4,12.,length(d)));
+        float knuckle=smoothstep(-1.84,1.35,z);
+        float skew=.47*sin(j.x*.748+j.z*.663);
+        float furrow=y+(.029+.04*skew)*x*x+(.09+.287*skew)*x-1.24*tissue+.36+1.32*skew;
+        float transverse=abs(furrow+.791*cos(x*.32));
+        float thin=abs(furrow-1.814+(.183+.48*skew)*x);
+        float thin2=abs(furrow+2.234-(.059-.334*skew)*x);
+        float trough=1.-smoothstep(.061,.885,transverse);
+        float wrinkles=(.287+.447*tissue)*(1.-smoothstep(.04,.61,min(thin,thin2)));
+        float ridge=1.-smoothstep(.43,2.1,transverse);
+        float region=dome*knuckle*(1.-smoothstep(4.1,9.,abs(x)));
+        float palm=(1.-smoothstep(-6.,-3.,z))*(1.-smoothstep(8.,15.,length(d)));
+        float inner=1.-smoothstep(.09,1.05,abs(y+.026*x*x+.73*tissue-1.82));
+        return vec3(dome*(knuckle+.142),region*(trough+wrinkles)+palm*inner,region*ridge);
+      }
+     `:''}
+     vec4 harmonic(vec3 c,float layer){
+      vec2 pos=vec2(c.x,(c.y+layer)*.25);
+      vec4 a=texture(wbField,vec3(pos,(c.z+wbSlice.x)/wbSlice.w));
+      vec4 b=texture(wbField,vec3(pos,(c.z+wbSlice.y)/wbSlice.w));
+      return mix(a,b,wbSlice.z);
+     }
+     vec4 bounce(vec3 p,vec3 n){
+      // Reconstruct an irradiance lobe at the fragment, after blending
+      // between two times and eight adjacent probes per coefficient.
+      // Step away from the wall towards the visible side of the surface.
+      vec3 c=clamp((p+.112*n-wbLo)/(wbHi-wbLo),0.,1.);
+      c=(c*(wbCell-1.)+.5)/wbCell;
+      vec4 avg=harmonic(c,0.);
+      vec4 lobe=harmonic(c,1.)*n.x+harmonic(c,2.)*n.y+harmonic(c,3.)*n.z;
+      vec4 incoming=max(avg*.087,avg+lobe);
+      return vec4(3.14159265359*incoming.rgb,min(1.,incoming.a));
+     }
+    `
+    if(config.style==='quay'&&!gray){
+       const codeBlock=T.ShaderChunk.lights_fragment_begin
+       const light='getPointLightInfo( pointLight, geometryPosition, directLight );'
+       if(!codeBlock.includes(light))throw Error('Recheck point light integration for this Three.js revision')
+       // Preserve the r188 light loop (including CSM and shadow lookups).
+       // A finite point source contributes zero beyond its smooth cutoff.
+       // Keep that case out of RE_Direct for this set of opaque standard
+       // materials. Leave the infinite-range convention (distance = 0) alone.
+       const first=codeBlock.indexOf(light)
+       const tail=codeBlock.indexOf('RE_Direct( directLight,',first)
+       const end=codeBlock.indexOf(';',tail)+1
+       if(tail<0||end<=tail||end>codeBlock.indexOf('#pragma unroll_loop_end',first))throw Error('unknown point light shader')
+       const body=`
+           if(pointLight.distance==0. || distance(pointLight.position,geometryPosition)<pointLight.distance){
+             ${light}
+             if(directLight.visible)directLight.color*=aperture(wbP,(pointLight.position-geometryPosition)*mat3(viewMatrix));`
+       // Only shadow samplers need statically unrolled indices. Share one
+       // dynamic BRDF loop for the remaining lights in their original order.
+       // No culling and no reduction of the configured source count.
+       const opening=codeBlock.slice(0,first)
+       const hook='#pragma unroll_loop_end',post=codeBlock.indexOf(hook,end)+hook.length
+       if(!opening.includes('i < NUM_POINT_LIGHTS;')||post<=end)throw Error('unknown light loop')
+       const shadowed=opening.replace('i < NUM_POINT_LIGHTS;', 'i < NUM_POINT_LIGHT_SHADOWS;')+
+         body+codeBlock.slice(first+light.length,end)+'\n   }\n'+codeBlock.slice(end,post)
+       const pass=shadowed+`
+         #if NUM_POINT_LIGHTS > NUM_POINT_LIGHT_SHADOWS
+           for(int i=NUM_POINT_LIGHT_SHADOWS;i<min(wbPointCount,NUM_POINT_LIGHTS);i++){
+             pointLight = pointLights[ i ];
+             ${body}
+               ${codeBlock.slice(tail,end)}
+             }
+           }
+         #endif
+       `+codeBlock.slice(post)
+       code.fragmentShader=code.fragmentShader.replace('#include <lights_fragment_begin>',pass)
+       code.fragmentShader=`
+         float aperture(vec3 receiver,vec3 ray){
+           float dz=-1.24-receiver.z;
+           if(dz*(dz-ray.z)>=0.)return 1.;
+           vec2 p=receiver.xy+ray.xy*(dz/ray.z);
+           float service=(1.-smoothstep(1.63,1.74,abs(p.x)))*smoothstep(1.773,1.836,p.y)*(1.-smoothstep(3.261,3.32,p.y));
+           float door=max(1.-smoothstep(.629,.739,abs(p.x+3.043)),1.-smoothstep(.633,.768,abs(p.x-3.227)));
+           return max(service,door*(1.-smoothstep(3.26,3.367,p.y))*smoothstep(.91,1.03,p.y));
+         }
+       `+code.fragmentShader
+    }
+    const change=gray?'float waterFilm=0.;float polish=0.;diffuseColor.rgb=vec3(.395);':`
+      vec2 xs=wbP.xz+vec2(.132,1.038)*wbP.y;
+      float waterFilm=0.;float polish=0.;
+      ${stone||wood||bronze||g?`
+       float high=vn(xs*7.6);
+       float contact=mix(vn(xs*312.),.5,smoothstep(.00081,.006, length(fwidth(xs))));
+       float cracks=fb(xs*vec2(3.73,1.78)+high*.313);
+       float shelter=smoothstep(.72,1.727,wbP.z);
+       float line=1.-smoothstep(.04,.31,wbP.y+.076*cracks);
+       float flow=smoothstep(1.17,1.735,wbP.z)*.63+(1.-smoothstep(.096,.231,abs(wbP.z-1.517)))*.23;
+       float trough=abs(fract((wbP.x+5.50)/2.183+.5)-.5)*2.183;
+       float runoff=(1.-smoothstep(.016,.077+.064*high,trough))*smoothstep(1.27,1.59,wbP.z)*(1.-smoothstep(3.74,3.89,wbP.z));
+       float basin=smoothstep(.443,.667,cracks+.122*(contact-.5)+.16*flow+.348*runoff);
+       float outcrop=smoothstep(.41,.66,contact*.3+.7*high);
+      `:''}
+      ${stone?`
+       vec3 faceNormal=normalize(cross(dFdx(wbP),dFdy(wbP)));
+       float ledge=smoothstep(.33,.96,abs(faceNormal.y));
+       float trickle=vn(vec2(67.*(wbP.x+.91*wbP.z),1.69*wbP.y));
+       float wallWet=.063+.227*smoothstep(.57,.86,trickle);
+       waterFilm=clamp((.207+.591*basin+.193*flow+.41*runoff-.103*outcrop)*shelter*wbWet*mix(wallWet,1.,ledge)+.61*line,0.,1.);
+       float treadHeight=wbP.y;
+       float rangeX=1.-smoothstep(6.93,7.85,abs(wbP.x));
+       float apronMask=smoothstep(.694,1.351,wbP.z)*(1.-smoothstep(3.596,3.746,wbP.z))*rangeX;
+       apronMask*=1.-smoothstep(.976,1.004,treadHeight);
+       float slope=fract((wbP.z-1.75)/.34);
+       float toe=smoothstep(.493,.846,slope)*(1.-smoothstep(.921,.998,slope));
+       float runoffStep=smoothstep(1.68,1.755,wbP.z);
+       float troughFall=smoothstep(.052,.51,slope)*(1.-smoothstep(.559,.973,slope));
+       float rill=vn(vec2(wbP.x*231.,wbP.y*14.5+wbP.z*6.53));
+       float grit=vn(xs*83.4);
+       float fine=vn(xs*185.);
+       float pitMap=fb(xs*33.1+.49*cracks);
+       float granule=smoothstep(.36,.81,.38*high+.204*fine+.416*grit);
+       float passWet=wbWet*apronMask;
+       float capillaryWall=passWet*(.141+.632*runoff+.54*smoothstep(.48,.79,.64*trickle+.36*rill));
+       float capillaryEdge=runoffStep*(.14*troughFall+.071*toe);
+       float lowFill=cracks+.116*(1.-granule)+.192*runoff+.13*(pitMap-.42)+capillaryEdge-.062*fine;
+       float runoffPool=smoothstep(.486,.682,lowFill);
+       float poreRain=passWet*(.196+.84*runoffPool+.27*runoff-.108*granule);
+       float puddle=clamp(ledge*max(0.,poreRain-.061*toe),0.,1.);
+       waterFilm=clamp(max(waterFilm,mix(capillaryWall,puddle,ledge)),.0,1.);
+       float meniscus=smoothstep(.206,.544,puddle)*(.523+.477*runoffPool);
+       float wetMask=meniscus*apronMask;
+       float deposit=smoothstep(.17,.871,trickle)*smoothstep(.38,.871,pitMap);
+       float runoffTone=1.-.291*(1.-ledge)*capillaryWall*(1.+deposit);
+        // The lower steps darken with algal spotting, capillary stains
+        // and flecks of quartz. One chart wraps around each chipped nose.
+        float tideGrade=(1.-smoothstep(.077,.694,treadHeight))*apronMask;
+        float patina=fb(xs*vec2(18.14,38.58)+vec2(.48,.82)*cracks);
+        float capillaryBand=smoothstep(.492,.825,patina+.127*(grit-.5))*tideGrade;
+        float seamGrowth=(1.-smoothstep(.028,.14,slope))*smoothstep(1.718,1.845,wbP.z)*apronMask;
+        vec2 veinUV=mat2(.628,.781,-.781,.628)*xs;
+        float gritAA=1.-smoothstep(.00121,.00619,length(fwidth(veinUV)));
+        float saltPepper=vn(veinUV*633.3+vec2(pitMap,high)*2.15);
+        float chisel=vn(veinUV*vec2(88.,222.)+1.71*fine);
+        float fleckStone=smoothstep(.774,.917,saltPepper)*gritAA;
+        float dustStone=(1.-smoothstep(.121,.283,saltPepper))*gritAA;
+        float worn=seamGrowth*(.47+.32*grit+.22*pitMap);
+        float scum=clamp(.729*capillaryBand+.327*worn+.43*line+.136*trickle*capillaryWall,0.,1.);
+        float wash=apronMask*(.222*(chisel-.5)+.867*fleckStone-.27*dustStone+.173*(patina-.5));
+        diffuseColor.rgb*=1.+wash;
+        diffuseColor.rgb*=mix(vec3(1.),vec3(.438,.61,.356),scum);
+       // Capillary pooling breaks up at dry aggregate, with a narrow,
+       // irregular highlight along its perimeter.
+       float shore=1.-smoothstep(.013,.157,abs(puddle-.417+.082*grit));
+       diffuseColor.rgb*=1.+.171*shore*passWet;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.154,1.142,1.086),apronMask)*runoffTone;
+       diffuseColor.rgb*=1.+.186*(grit-.5)*apronMask+.117*(fine-.5)*apronMask;
+       diffuseColor.rgb*=1.-.062*(1.-ledge)*trickle;
+       diffuseColor.rgb*=mix(vec3(.864,.931,.977),vec3(.519,.61,.657),waterFilm)*(.78+.28*contact+.19*high);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.041,.061,.026),line*.43*(.7+.34*high));
+      `:''}
+      ${wood?`
+       float exposed=shelter*(1.-smoothstep(1.28,2.84,wbP.y));
+       waterFilm=wbWet*exposed*basin*.62;
+       float rim=abs(wbLocal.x)+.136*abs(wbLocal.z);
+       float varnish=vn(vec2(rim*253.,wbLocal.y*37.+wbLocal.z*25.));
+       float worn=wbWear*smoothstep(.536,.785,.619*varnish+.381*high)*(.417+.583*smoothstep(.31,.681,contact));
+       polish=.237+.29*cracks+.39*exp(-abs(wbP.y-1.771)*21.)-.42*worn;
+       diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(1.673,1.461,1.24),worn);
+       diffuseColor.rgb*=vec3(1.27,1.09,.94)*(.84+.27*high+.04*contact-waterFilm*.23);
+       ${name==='lattice'?'diffuseColor.rgb*=vec3(1.91,1.18,1.04);':''}
+      `:''}
+      ${bronze?`
+       // Cast metal wraps the downspout, panel fittings and pivot pins.
+       // Sample in volume so vertical or curled faces have no "edge on"
+       // projection. Keep these marks in the unposed object's own frame.
+       vec3 alloyP=wbLocal+vec3(1.813,2.974,1.219);
+       float mfSize=length(fwidth(alloyP));
+       float noiseEdge=1.-smoothstep(.00054,.00382,mfSize);
+       float pitWeight=1.-smoothstep(.00024,.00184,mfSize);
+       vec3 gradB,gradP,gradG,gradF;
+       float grainFade=1.-smoothstep(.0012,.00691,mfSize);
+       float broadCast=castNoise(alloyP*15.1,gradB);
+       float patchCast=castNoise(alloyP*61.23,gradP);
+       float grainCast=mix(.5,castNoise(alloyP*191.3,gradG),grainFade);
+       float pp=.286*broadCast+.441*patchCast+.273*grainCast;
+       float fleck=mix(.5,castNoise(alloyP*646.1,gradF),noiseEdge);
+       float handling=smoothstep(.012,.068,abs(wbLocal.z));
+       float rub=smoothstep(.302,.68,.53*pp+.283*patchCast+.187*fleck);
+       vec3 veeA=alloyP+alloyP.yzx*vec3(.27,.63,-.413);
+       vec3 veeB=alloyP.zxy+alloyP*vec3(.819,-.466,.74);
+       float lineA=castNoise(veeA*vec3(662.,53.,479.));
+       float lineB=castNoise(veeB*vec3(61.,731.,281.));
+       float scratch=(smoothstep(.684,.88,lineA)+.77*smoothstep(.73,.912,lineB))*pitWeight*(.34+.88*grainCast);
+       float pit=(1.-smoothstep(.129,.291,fleck))*noiseEdge;
+       float oxide=wbWear*smoothstep(.476,.721,.72*pp+.146*fleck+.134*grainCast)*(.83-.334*handling);
+       polish=.178+.426*handling+.294*rub-.182*pit-.316*oxide;
+       // Use the exact spatial derivative of the alloy field. Neighbour
+       // differences of sub-millimetre pits form blocks under a moving light.
+       float slopePit=smoothstep(.124,.216,fleck)*(1.-smoothstep(.216,.339,fleck));
+       vec3 metalSlope=wbWear*(.00173*gradB+.00813*gradP+.01368*grainFade*gradG+
+         (.0148+.0219*slopePit*noiseEdge)*pitWeight*gradF);
+       diffuseColor.rgb*=.674+.161*rub+.213*fleck+.173*grainCast-.269*wbWear*pit;
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.051,.122,.093)*(.819+.388*grainCast),oxide);
+       diffuseColor.rgb+=wbWear*scratch*vec3(.073,.057,.036);
+      `:''}
+      ${g?`
+       // Condensation on the sheltered panes. Lenses follow the glass
+       // instead of crawling across it as the sash is turned.
+       vec2 uvG=wbLocal.xy;
+       float streak=vn(vec2(uvG.x+.006*vn(uvG*12.8),uvG.y*.063)*217.);
+       vec2 cell=uvG*vec2(56.,37.);
+       vec2 key=floor(cell);
+       float variant=hash12(key);
+       vec2 local=fract(cell)-.5+.314*(vec2(hash12(key+.161),hash12(key+11.13))-.5);
+       local.y+=.0072*sin(wbTime*.37+variant*16.)*wbWet;
+       float radius=length(local*vec2(1.,.85));
+       float nearPane=1.-smoothstep(.061,.26,length(fwidth(cell)));
+       float drops=(1.-smoothstep(.013,.042+.093*variant,radius))*smoothstep(.341,.86,variant)*nearPane*wbWet;
+       float trails=wbWet*smoothstep(.57,.857,streak)*(.132+.551*fb(uvG*19.));
+       float dust=wbWear*(.332*fb(uvG*11.81)+.089*vn(uvG*391.));
+       float lens=.00037*drops+.000047*trails;
+       diffuseColor.a*=.539+dust+.651*trails+1.431*drops;
+       diffuseColor.rgb*=vec3(.887,.961,1.)*(1.-.18*dust+.134*trails);
+      `:''}
+      ${fiber?`
+       // Ramie and cotton, roughly 0.6–0.9 mm thread spacing. Project
+       // in bind coordinates, filter both the yarn and the larger slubs.
+       vec2 loom=${jacket?'vec2(wbTea.x,1.-wbTea.y)':'wbLocal.xy+wbLocal.z*vec2(.638,.329)'};
+       loom=mat2(.991,-.134,.134,.991)*loom;
+       float size=${name==='canopy'?'2.84':'1.'};
+       float nearCloth=1.-smoothstep(.00051,.0028,length(fwidth(loom))/size);
+       vec2 roughDye=vec2(vn(loom*vec2(176.,49.)),vn(loom.yx*vec2(303.,40.)));
+       vec2 cord=loom*vec2(10011.,7637.)/size+.687*roughDye;
+       vec2 thread=sin(cord)*(1.-smoothstep(vec2(.476),vec2(2.536),fwidth(cord)));
+       vec2 coarse=vec2(vn(loom*vec2(733.,83.)/size),vn(loom.yx*vec2(856.,67.)/size));
+       float fleck=nearCloth*(dot(coarse-.5,vec2(.84,.64)));
+       float threadHeight=.000018*(thread.x+.77*thread.y)+.000081*fleck+.000052*dot(roughDye,vec2(.65,.82));
+       diffuseColor.rgb*=(.954+.046*roughDye.x+.042*roughDye.y+.182*fleck+.052*(thread.x+thread.y));
+      `:silk?`
+       vec2 st=wbLocal.xy+wbLocal.z*vec2(.851,.214);
+       float weave=${name==='canopy'?'2.7':'1.'};
+       vec2 str=mat2(.74,.669,-.669,.74)*st*2857./weave;
+       vec2 v=sin(str)*(1.-smoothstep(vec2(.57),vec2(2.77),fwidth(str)));
+       diffuseColor.rgb*=.953+.068*(v.x+v.y)+.069*vn(st*45.);
+      `:''}
+      ${clothBolt?`
+        // Tie-dye resist. The reserve runs along the woven selvage and
+        // returns on the inside face. Bleed softens only the dyed edge.
+        float rush=vn(wbTea*245.);
+        float tieAge=vn(wbTea*15.63);
+        vec2 yard=wbTea*vec2(4.31,6.22)+.047*(rush-.5);
+        yard.x+=mod(floor(yard.y+.11),2.)*.5;
+        float distanceEdge=min(wbTea.x,1.-wbTea.x);
+        float hemLine=min(abs(distanceEdge-.053),abs(wbTea.y-.907));
+        float amount=.92*(1.-smoothstep(.005,.011+.5*fwidth(hemLine),hemLine));
+        vec2 rep=fract(yard+.11)-.5;
+        float a=atan(rep.y,rep.x);
+        float wax=min(abs(length(rep)*1.407-.246-.086*cos(a*5.)),length(rep)*1.01+.011);
+        float stencil=1.-smoothstep(.016,.047+length(fwidth(yard))*.785,wax);
+        stencil*=1.-smoothstep(.138,.367,length(fwidth(yard)));
+        amount+=stencil*(.649+.151*rush)*smoothstep(.067,.096,distanceEdge)*(1.-smoothstep(.873,.894,wbTea.y));
+        diffuseColor.rgb*=.71+.412*tieAge+.152*rush;
+        diffuseColor.rgb=mix(diffuseColor.rgb,${name==='linenIndigo'?'vec3(.591,.527,.454)':'vec3(.062,.102,.121)'},min(1.,amount)*(.62+.38*tieAge));
+      `:''}
+      ${name==='silk'?`
+       // Weave in pattern coordinates. Keep one coloured selvedge at
+       // each outer edge, with broken, double rows on the cross-grain.
+       float hem=min(wbTea.y,1.-wbTea.y);
+       float outer=min(wbTea.x,1.-wbTea.x);
+       float edge=min(hem*1.406,outer*.681);
+       float aa=max(.00026,length(fwidth(wbTea)));
+       float ring=1.-smoothstep(.0014,.00145+aa,abs(edge-.0172));
+       float ring2=1.-smoothstep(.00071,.00092+aa,abs(edge-.0227));
+       float dash=1.-smoothstep(.00071,.00113+aa,abs(edge-.0114));
+       float dotter=.36+.64*smoothstep(.12,.5,sin(446.*wbTea.x)*cos(421.*wbTea.y));
+       float inlay=ring+.87*ring2+dash*dotter;
+       vec2 xy=wbTea*vec2(12.,9.);
+       xy.x+=.5*mod(floor(xy.y),2.);
+       vec2 sh=fract(xy)-.5;
+       float petals=length(sh)*1.24-.182-.0391*cos(atan(sh.y,sh.x)*6.);
+       float flower=1.-smoothstep(.013,.022+aa*8.,abs(petals));
+       float dim=1.-smoothstep(.004,.011,aa);
+       float brocade=dim*(flower*.104+.094*(1.-smoothstep(.034,.055,length(sh))));
+       float slub=vn(wbTea*vec2(340.,31.));
+       diffuseColor.rgb*=mix(vec3(1.033,1.024,.985),vec3(.457,.259,.091),clamp(.87*inlay*dim+brocade,.0,1.));
+       diffuseColor.rgb*=.907+.139*slub+.08*vn(wbTea*19.);
+       float teaDust=(1.-smoothstep(.015,.206,hem))*smoothstep(.18,.799,fb(wbTea*vec2(34.,24.)));
+       float pullMark=(1.-smoothstep(.027,.143,abs(wbP.y-2.374)))*slub;
+       diffuseColor.rgb*=1.-vec3(.109,.207,.296)*wbWear*(teaDust+.546*pullMark);
+       diffuseColor.rgb*=1.-.107*wbWet*teaDust;
+      `:''}
+      ${tuft?`
+       vec2 comb=wbLocal.xy+vec2(.45,.52)*wbLocal.z;
+       float fleecy=vn(vec2(comb.x*336.,comb.y*51.));
+       // Integrate the inverse of a parted fan. The cross-strand derivative
+       // stays positive, even on the crest where the two flows diverge.
+       float segment=wbLocal.y-1.565;
+       float crest=clamp(segment,-.018,.073);
+       float lift=.31*crest+3.32*crest*crest;
+       float part=wbLocal.x+.024+.00163*sin(17.*wbLocal.y+wbLocal.z*46.);
+       float bend=.041+.696*part/length(vec2(part,.0032+.978*abs(lift)));
+       float roll=wbLocal.x-bend*lift-.128*(wbLocal.z-.14)+.0015*sin(62.*segment+.7);
+       float backScalp=1.-smoothstep(.023,.101,wbLocal.z);
+       float rearFlow=wbLocal.x+.41*wbLocal.z+.246*segment;
+       roll=mix(roll,rearFlow,backScalp);
+       roll+=.00184*vn(vec2(roll*58.3,crest*27.13)-.381);
+       float swath=vn(vec2(roll*378.,wbLocal.y*41.));
+       float stroke=vn(vec2(roll*1532.+swath*.73,wbLocal.y*104.));
+       float ribbonFade=1.-smoothstep(.00052,.00197,length(fwidth(wbLocal)));
+       float combed=.689+.569*swath+1.174*ribbonFade*(stroke-.5);
+       float pearlHair=smoothstep(.81,.949,stroke)*ribbonFade;
+       float whorl=vn(vec2(roll*789.+swath*.53,wbLocal.y*53.));
+       float strandLift=.000203*(swath-.5)+.000139*(whorl-.5)+.000083*ribbonFade*(stroke-.5);
+              // Crossing fibres fill the parting without changing the silhouette.
+       // Filter the narrow flyaways earlier than the common lock behind them.
+       float division=exp(-pow(abs(part)*69.,2.))*(1.-backScalp);
+       float rise=wbLocal.y+.73*wbLocal.z;
+       float comb2=roll+.37*part+.00217*sin(57.*segment+13.74*wbLocal.x-.719)+.00146*cos(47.13*rise);
+       float silkiness=vn(vec2(comb2*1061.,rise*29.7));
+       float track2=vn(vec2(comb2*579.+.27*silkiness,rise*19.35+.72));
+       float ray2=vn(vec2(comb2*2261.+.437*track2,rise*72.43));
+       float width2=length(fwidth(wbLocal));
+       float broad=1.-smoothstep(.00051,.00173,width2);
+       float narrow=1.-smoothstep(.00019,.000795,width2);
+       float wisp=broad*(.71*(track2-.5)+.643*(silkiness-.5))+.81*narrow*(ray2-.5);
+       float sheen=smoothstep(.61,.91,.761*silkiness+.239*track2)*broad;
+       float rollFront=smoothstep(1.515,1.565,wbLocal.y)*(1.-backScalp);
+       combed=clamp(combed+(.617+.558*division)*wisp,.263,1.797);
+       pearlHair+=.511*sheen;
+       strandLift+=.000137*wisp+.000076*sheen;
+       // The rear and sides fall around the skull. Blend two measured
+       // frequencies, not the coordinates. A coordinate blend stretches
+       // the fibres at the temple and flips at the top of a rotating head.
+       vec2 hairR=wbLocal.xz-vec2(.004,.041);
+       float fall=(1.-smoothstep(.034,.121,wbLocal.z))*(.28+.72*smoothstep(.021,.065,length(hairR)));
+       float swivel=atan(hairR.x,-hairR.y+.00001);
+       float twist=segment+.25*hairR.y+.211*hairR.x;
+       float knot=sin(26.*twist+1.12*swivel+.74)+.37*sin(61.*twist+1.73*swivel);
+       float meridian=.076*swivel-.0041*knot+.082*twist+.00196*sin(3.13*swivel+49.*twist-.21);
+       float g0=vn(vec2(meridian*247.+.33,twist*24.81));
+       float g1=vn(vec2(meridian*775.+g0*1.319,twist*45.3));
+       float g2=vn(vec2(meridian*1657.+g1*.592+g0,twist*73.));
+       float g3=vn(vec2(meridian*1086.+g0*1.478+.712*sin(91.*twist+8.82*swivel),twist*55.));
+       float g4=vn(vec2(meridian*2241.+g1*.944+g0,twist*100.73));
+       float af=1.-smoothstep(.00039,.00191,fwidth(meridian));
+       float undercoat=mix(.86+.28*g0,.817+.102*g0+.296*g1,af);
+       float streak=af*((g1-.5)*.48+(g3-.5)*.952)+broad*(.951*(g2-.5)+.18*(g1-.5))+.72*narrow*(g4-.5);
+       combed=mix(combed,clamp(undercoat+.715*streak,.194,1.834),fall);
+       pearlHair=mix(pearlHair,broad*smoothstep(.716,.972,.712*g2+.288*g3)+.144*af*g1,fall);
+       whorl=mix(whorl,g1,fall);
+       fleecy=mix(fleecy,.224+.31*g0+.242*g2,fall);
+       wisp=mix(wisp,streak,fall);
+       strandLift=mix(strandLift,.000106*(g0-.5)+.000079*af*(g1-.5)+.000141*streak,fall);
+       diffuseColor.rgb*=combed*(.924+.173*sheen*rollFront);
+       ${undercoat?`
+        // Coverage rises from the rooted edge. Warp it across, not along,
+        // the brushed locks so the temple has no straight line in profile.
+        float nearBud=wbTea.x+.051*(track2-.5)+.069*(g0-.5)+.073*(whorl-.5);
+        float atSkin=smoothstep(-.009,.164,nearBud);
+        diffuseColor.a*=.053+.947*atSkin;
+       `:''}
+       float curl=vn(vec2(comb.y*115.,comb.x*57.));
+       float tone=1.-smoothstep(.00039,.0018,length(fwidth(wbLocal)));
+       float tips=1.-smoothstep(1.545,1.61,wbLocal.y);
+       float split=vn(comb*867.);
+       diffuseColor.rgb*=mix(vec3(.762,.781,.804),vec3(1.441,1.314,1.213),fleecy*curl+tone*.262*split);
+       diffuseColor.rgb+=tone*vec3(.038,.031,.016)*smoothstep(.88,.97,split)*tips;
+      `:''}
+      ${hemp?`
+       vec2 twistUV=wbTea;
+       float rot=6.2831853*(twistUV.y-twistUV.x);
+       float f=.5+.5*cos(3.*rot);
+       float edge=1.-smoothstep(1.,4.,3.*fwidth(rot));
+       float plait=mix(.766,sqrt(sqrt(f)),edge);
+       vec2 split=vec2(rot*.47746,twistUV.x+twistUV.y);
+       float strand=sin(22.*rot+2.04*twistUV.x)*(1.-smoothstep(.77,3.7,22.*fwidth(rot)));
+       float cotton=vn(split*vec2(39.,5.1));
+       float moss=fb(split*vec2(1.87,.41));
+       float nip=smoothstep(.51,.88,moss+.147*cotton-.059);
+       float damp=wbWet*(1.-smoothstep(.2,.953,wbP.y))*(.418+.71*moss);
+       float burl=(.918+.131*strand+.232*(cotton-.5))*(.451+.672*plait);
+       diffuseColor.rgb*=burl*(.969+.18*cotton-.41*damp+.236*wbWear*nip)*vec3(1.06,1.055,1.09);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.573,.765,.628),damp*nip);
+       float hempHeight=plait*.00308+.000147*cotton+.000061*strand;
+      `:''}
+      ${peened?`
+       vec2 metalUV=wbP.xy+vec2(.357,.064)*wbP.z;
+       float stain=fb(metalUV*46.17);
+       float rivulet=vn(metalUV*vec2(336.,44.));
+       float patina=wbWear*smoothstep(.473,.776,.704*stain+.296*rivulet);
+       diffuseColor.rgb*=mix(vec3(.646,.568,.417),vec3(1.361,1.481,1.741),stain);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.024,.101,.077),patina);
+       float metalWear=.000346*stain+.000066*rivulet;
+      `:''}
+      ${flax?`
+       float spin=1.-wbTea.y;
+       float row=spin-wbTea.x;
+       float dist=min(abs(row-21.),abs(row-62.));
+       float rub=1.-smoothstep(4.,12.,dist);
+       float stepSize=length(fwidth(vec2(wbTea.x*25.,spin)));
+       float resolved=1.-smoothstep(.28,1.21,stepSize);
+       float lay=spin*3.+wbTea.x*32.;
+       float strand=sin(lay*6.28318+.942*sin(17.*spin));
+       float twist=sin((spin*12.+wbTea.x*27.)*6.28318+1.73*strand);
+       float groove=pow(abs(cos(spin*3.14159)),6.);
+       float fuzz=vn(vec2(wbTea.x*136.+spin*16.,spin*28.));
+       float straw=fb(vec2(wbTea.x*9.,row*2.51));
+       float flaxHeight=resolved*(.291*strand+.142*twist+.43*fuzz);
+       diffuseColor.rgb*=mix(vec3(.692,.619,.538),vec3(1.14,1.138,1.076),straw);
+       diffuseColor.rgb*=mix(.763,1.,1.-rub)*(.895+resolved*(.097*strand+.102*fuzz+.074*twist-.426*groove));
+      `:''}
+      ${shoe?`
+       // One continuous last, from the laminated bottom edge to the sock.
+       // Seams are anchored to the actual ring, not added in screen space.
+       vec2 pShoe=vec2(abs(wbLocal.x),wbLocal.z);
+       float arcU=wbTea.x*6.283185307;
+       float section=(1.-wbTea.y)*40.;
+       float gritS=fb((pShoe+wbLocal.y*vec2(.516,-.823))*88.);
+       float glintS=vn(loom*407.);
+       float dustS=wbWear*smoothstep(.36,.841,.73*gritS+.355*glintS)*(1.-smoothstep(.017,.053,wbLocal.y));
+       float spring=1.-smoothstep(.098,.411,fwidth(arcU)*6.);
+       float slip=sin(arcU*127.)*(1.-smoothstep(.78,2.88,fwidth(arcU*127.)));
+       ${name==='Worked sole'?`
+        float lamina=sin(section*4.057+1.221*glintS);
+        float faceS=smoothstep(.03,.939,section);
+        float dirtS=1.-smoothstep(4.03,6.34,section);
+        float pricks=1.-smoothstep(.091,.878+.323*fwidth(section),abs(section-7.5));
+        float awl=smoothstep(.274,.736,slip)*pricks;
+        float lipS=1.-smoothstep(10.7,12.2,section);
+        diffuseColor.rgb*=max(.109,.587+.213*lamina*spring+.494*gritS+.273*glintS-.728*awl-.435*dustS)*(.338+.662*faceS)*(.28+.72*lipS);
+        diffuseColor.rgb*=vec3(1.-.64*dirtS)*(1.-.26*wbWet*dirtS);
+        threadHeight+=.000198*lamina*spring-.00062*awl+.00021*gritS;
+       `:name==='Shoes'?`
+        float instepS=pShoe.y-.114-.214*(pShoe.x-.177)+.00141*sin(133.*pShoe.x);
+        float kneeS=sin(524.*instepS+gritS*1.08)*exp(-pow(abs(instepS)*40.,2.));
+        float toeS=smoothstep(.123,.195,pShoe.y);
+        float ringS=1.-smoothstep(.071,.317+fwidth(section)*.546,abs(section-26.58));
+        float waxS=.541+.778*gritS+.137*glintS+.091*kneeS;
+        float ridgeS=1.-smoothstep(.28,1.247+fwidth(section),abs(section-18.72));
+        float seamS=ringS*(.224+.752*smoothstep(-.35,.67,slip))+.531*ridgeS*(.51+.49*slip);
+        float edgeS=1.-smoothstep(.0,.008,abs(pShoe.x-.178));
+        diffuseColor.rgb*=waxS+.37*toeS+.87*seamS+.16*edgeS;
+        diffuseColor.rgb+=vec3(.016,.012,.009)*dustS;
+        threadHeight+=.00036*seamS+.00041*kneeS+.00012*gritS;
+       `:`
+        float rimS=1.-smoothstep(.003,.019,abs(wbLocal.y-.064));
+        float bindS=.48+.36*sin(arcU*186.)*(1.-smoothstep(.47,2.41,fwidth(arcU*186.)));
+        diffuseColor.rgb*=.537+.676*gritS+.354*glintS+.41*bindS*rimS;
+        threadHeight+=.000314*bindS*rimS;
+       `}
+      `:''}
+      ${twill?`
+       // Diagonal creases radiate out from each running seam and
+       // disappear across the extended front face of the shin.
+       float seamSign=sign(wbLocal.x);
+       float hT=wbLocal.y;
+       vec2 lap=vec2(abs(wbLocal.x)+.466*wbLocal.z,hT);
+       float fT=wbLocal.z;
+       float sT=abs(wbLocal.x)-(.164-.062*hT);
+       float front=smoothstep(-.061,.071,fT);
+       float bend=exp(-pow(abs(hT-.45)*8.65,2.));
+       float tuck=exp(-pow(abs(hT-.154)*13.7,2.));
+       float saltT=vn(lap*27.5+fT*vec2(9.,21.));
+       float tH=hT+.0031*(saltT-.5)+.0026*seamSign;
+       float dart=pinch(tH-.391+.46*sT+.16*fT-.8*sT*sT,.0096);
+       dart+=.757*pinch(tH-.513-.47*sT-.11*fT,.0096);
+       dart+=.683*pinch(tH-.447+.394*sT-.23*fT+1.91*sT*sT,.0068);
+       dart*=.36+.723*smoothstep(.03,.089,abs(sT))+.37*(1.-front);
+       float shin=pinch(sT+.27*fT+.006*seamSign+.007*sin(22.*hT+seamSign),.0113);
+       float crossT=pinch(tH-.225-.419*sT+.16*fT,.0106)*smoothstep(-.061,.038,sT);
+       float waistT=tH-.064*seamSign*sT+.007*sin(32.*sT+fT*13.);
+       float turnT=pinch(waistT-.169+.34*sT-.167*fT,.0083)+.634*pinch(tH-.101-.316*sT+.437*fT,.0069);
+       float drain=smoothstep(-.09,-.016,fT);
+       float crease=1.176*dart+.719*crossT+.94*turnT+.46*shin*drain;
+       crease+=.61*pinch(tH-.626-.331*sT+.18*fT,.0076)*(.46+.611*smoothstep(-.054,.061,sT));
+       float seamT=fT+.017*sin(11.*hT)+.0033*(saltT-.5);
+       float line=abs(seamT);
+       float blur=fwidth(line);
+       float piped=1.-smoothstep(.0004,.00171+.714*blur,line);
+       float ridge=1.-smoothstep(.00121,.00584+.721*blur,abs(line-.0041));
+       float stitch=(1.-smoothstep(.00039,.00083+blur,abs(line-.0057)))*smoothstep(.379,.829,.5+.5*sin(hT*1621.))*(1.-smoothstep(.00086,.00277,fwidth(hT)));
+       float nap=vn(lap*vec2(97.,37.))+.36*vn(lap*265.);
+       float stretched=fb(lap*vec2(137.,13.6)+fT*vec2(121.,17.));
+       float clothHeight=.00213*crease+.00074*ridge-.0007*piped+.00018*nap+.000285*stretched+.00032*stitch;
+       float tuckShade=1.-smoothstep(-.82,-.06,crease);
+       float thinT=front*(.071*bend+.053*tuck)+.12*ridge+.114*stitch;
+       diffuseColor.rgb*=vec3(1.191,1.158,1.227)*(.78+.16*nap+.149*stretched+.054*saltT+.119*crease-.293*piped+thinT-.136*tuckShade);
+       float hemT=(1.-wbTea.y)*1.08;
+       float tapeT=smoothstep(.986,1.009,hemT);
+       float hemWidth=(1.-smoothstep(.00071,.0015+.64*fwidth(hemT),abs(hemT-1.016)));
+       float bolt=wbTea.x*489.93;
+       float cottonT=.68+.38*cos(bolt)*(1.-smoothstep(.92,2.84,fwidth(bolt)));
+       float stitchT=hemWidth*cottonT;
+       float lipT=1.-smoothstep(.004,.013,abs(hemT-.996));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.713,.799,.942),tapeT)*(.984-.224*lipT+.938*stitchT);
+       clothHeight+=-.00049*lipT+.00063*stitchT;
+      `:''}
+      ${braid?`
+       vec2 pin=wbLocal.xy+vec2(.03,1.44)*wbLocal.z;
+       float helix=(pin.x+.277*pin.y)*2918.+vn(pin*86.)*.98;
+       float cordage=sin(helix)*(1.-smoothstep(1.3,3.51,fwidth(helix)));
+       float worn=fb(pin*vec2(329.,278.));
+       diffuseColor.rgb*=.743+.55*worn+.162*cordage+.096*fleck;
+       threadHeight+=.000096*cordage+.000137*worn;
+      `:''}
+      ${jacket?`
+       // Folds follow the cut of the cloth in bind space. Add sub-centimetre
+       // pucker only where a tie, cuff, shoulder or elbow constrains the weave.
+       vec3 clothP=wbLocal;
+       float centre=clamp((1.361-clothP.y)*.82,.026,.124);
+       float chest=smoothstep(.04,.11,clothP.z)*(1.-smoothstep(.142,.207,abs(clothP.x)));
+       float tie=abs(clothP.x-centre);
+       float pull=clamp(1.-tie*3.871,.0,1.)*smoothstep(.009,.046,tie);
+       float eY=clothP.y+.084*clothP.x+.011*sin(23.*clothP.x-.48)-.071*tie;
+       float darts=.0;
+       for(int r=0;r<4;r++){
+           float y=r==0?1.061:r==1?1.18:r==2?1.26:1.306;
+           float dy=clothP.y-y+.132*(clothP.x-centre)-tie*(r==2?.164:-.067);
+           float ridge=exp(-pow(abs(dy+.008)*93.,2.));
+           float furrow=exp(-pow(abs(dy-.002)*148.,2.));
+           darts+=ridge-.74*furrow;
+       }
+       float sleeve=smoothstep(.168,.268,abs(clothP.x));
+       float cuff=smoothstep(.188,.366,abs(clothP.x));
+       float xJ=clothP.x,yJ=clothP.y;
+       float dye=fb(loom*22.);
+       float warp=vn(loom*169.);
+       float kJ=eY+.005*(dye-.5)+.0037*sin(34.*xJ);
+       float softChest=pinch(kJ-1.115-.188*xJ,.0118)*smoothstep(-.151,-.021,xJ);
+       softChest+=.66*pinch(kJ-1.168-.291*xJ-.69*xJ*xJ,.0076)*(1.-smoothstep(-.037,.138,xJ));
+       softChest+=.724*pinch(kJ-1.215+.294*xJ-.362*xJ*xJ,.0069)*(1.-smoothstep(-.094,.111,xJ));
+       float frontBelt=(1.-smoothstep(1.09,1.18,yJ))*smoothstep(.978,1.017,yJ);
+       float ruche=pinch(yJ-1.027+.096*xJ+.016*sin(24.*xJ)+.0042*dye,.0079);
+       ruche+=.733*pinch(yJ-1.084+.229*xJ+.0063*sin(38.*xJ+.6)+.003*dye,.0097);
+       float shoulderJ=abs(xJ)+.137*clothP.z+.0053*(dye-.457);
+       float elbowJ=1.156-.708*(abs(xJ)-.297);
+       float biasJ=shoulderJ-.291+.299*(clothP.z-.062)+.413*(yJ-elbowJ);
+       float pleat=pinch(biasJ,.0121)+.812*pinch(biasJ-.047-.769*clothP.z-.127*(yJ-elbowJ),.0084);
+       pleat+=.691*pinch(shoulderJ-.407+.282*(yJ-1.106)+.067*clothP.z,.0078);
+       pleat+=.667*pinch(shoulderJ-.217+.541*(yJ-1.287)-.287*clothP.z,.0117);
+       float draw=pinch(yJ-1.196+.241*xJ+.147*clothP.z+.0073*dye,.0073);
+       float backJ=(1.-smoothstep(-.079,.051,clothP.z))*(1.-smoothstep(.108,.189,abs(xJ)));
+       float fold=chest*(.838*pull*darts+.684*softChest)+sleeve*pleat*(.541+.333*cuff);
+       fold+=frontBelt*.812*ruche+.427*draw*(backJ+.44*chest);
+       float yoke=abs(shoulderJ-.206-.52*(yJ-1.347)+.0017*sin(67.*yJ));
+       float capStitch=(1.-smoothstep(.00053,.00122+fwidth(yoke),abs(yoke-.0041)))*smoothstep(1.221,1.31,yJ);
+       float selvedge=(1.-smoothstep(.0011,.004+fwidth(yoke),yoke))*smoothstep(1.221,1.288,yJ);
+       float plaitWear=capStitch*(.192+.157*cos(1651.*clothP.z)*(1.-smoothstep(.0005,.0029,fwidth(clothP.z))));
+       float dimple=smoothstep(.263,.981,-fold);
+       // Undyed warp slubs and a staggered twill repeat disappear at
+       // separate pixel footprints. Preserve the larger creases after that.
+       vec2 weaveP=loom*1000.;
+       vec2 footprint=fwidth(weaveP);
+       float fibresFade=1.-smoothstep(.79,3.28,length(footprint));
+       float pickFade=1.-smoothstep(.34,1.37,length(footprint));
+       float warpStripe=vn(weaveP*vec2(.463,.040));
+       float fillStripe=vn(weaveP*vec2(.031,.617)+vec2(.332,.893));
+       float column=weaveP.x*.0772+.037*roughDye.x+.047*warpStripe;
+       float heddle=sin(6.283185*(weaveP.y*.527+.53*abs(fract(column)-.5)*8.21));
+       float lightYarn=smoothstep(.79,.935,warpStripe);
+       float blot=vn(weaveP*vec2(.085,.0121));
+       float strandTone=.709*(warpStripe-.5)+.535*(fillStripe-.5)+.139*lightYarn;
+       float yarnShade=fibresFade*strandTone+.167*heddle*pickFade;
+        // Uneven dye take-up along individual warp and weft yarns. Filter
+        // in each axis so a foreshortened pick can fade before the warp.
+        vec2 nap=vec2(vn(weaveP*vec2(.907,.321)),vn(weaveP.yx*vec2(1.212,.258)));
+        vec2 resolvable=1.-smoothstep(vec2(.521),vec2(1.726),footprint);
+        float lineDye=dot(resolvable*(nap-.5),vec2(.376,.239));
+       float slubs=smoothstep(.53,.839,roughDye.x)*smoothstep(.53,.916,fillStripe);
+       float bleach=clamp(.218*(blot-.41)+.263*yarnShade+.352*slubs*fibresFade+.457*lineDye,.0,1.);
+       diffuseColor.rgb*=mix(vec3(.959,.967,.982),vec3(1.296,1.229,1.167),bleach);
+       diffuseColor.rgb*=1.+.245*yarnShade+.177*fleck+.037*(blot-.5)+.823*lineDye;
+       threadHeight+=.000076*yarnShade+.000031*fleck+.000071*lightYarn*fibresFade+.000116*lineDye;
+       float tailoring=clamp(.867+.172*dye+.143*warp+.167*fold-.157*dimple+plaitWear-.311*selvedge,.485,1.361);
+       // A stretched placket and bound armhole cast narrow, graded shadows.
+       float edgeRoll=1.-smoothstep(.014,.044,tie);
+       float stitchT=1.-smoothstep(.003,.014,abs(tie-.015));
+       float placketAO=chest*edgeRoll*(.196+.361*stitchT);
+       float torso=(1.-smoothstep(.137,.218,abs(clothP.x)));
+       float collarAO=smoothstep(1.278,1.371,clothP.y)*torso;
+       diffuseColor.rgb*=tailoring*(1.-.417*placketAO-.257*collarAO);
+       diffuseColor.rgb*=mix(vec3(.871,.894,.917),vec3(1.045,1.032,1.016),smoothstep(.22,.829,dye));
+      `:''}
+      ${band&&!gray?`
+       // The two bound edges are not the same width. The underside of the
+       // collar is folded back into the garment. Its transverse UV follows
+       // that return. Work in length along the band and along its crossing.
+       float onBand=smoothstep(1.319,1.348,wbLocal.y)*(1.-smoothstep(.108,.122,length(wbLocal.xz)));
+       vec2 run=wbTea*vec2(mix(492.,576.,wbBraid),mix(53.,42.,wbBraid));
+       float wobble=vn(run*vec2(.082,.056))-.5;
+       float threadMiss=vn(vec2(5.11,run.x*.032))-.5;
+       float loc=run.y+.155*wobble+.091*threadMiss;
+       float frontJoin=abs(wbLocal.x-.0195-.153*(wbLocal.y-1.375)-.00082*wobble)*1000.;
+       float cutFront=(1.-smoothstep(.022,.077,abs(wbLocal.x)))*smoothstep(.047,.074,wbLocal.z);
+       float splice=(1.-smoothstep(.057,1.477+fwidth(frontJoin)*.52,frontJoin))*cutFront;
+       float lineA=abs(loc-mix(26.3,15.62,wbBraid));
+       float lineB=abs(loc-5.93);
+       float bandLine=min(lineA,mix(100.,lineB,wbBraid));
+       float foldLine=abs(loc-mix(30.4,18.37,wbBraid));
+       float fineEdge=1.-smoothstep(.13,1.71+.36*fwidth(loc),foldLine);
+       float tiny=1.-smoothstep(.46,2.27,length(fwidth(run)));
+       float row1=abs(fract(.272*run.x+.176*wobble)-.5);
+       float stitch=1.-smoothstep(.12,.417+.38*fwidth(loc),bandLine);
+       float raised=stitch*(1.-smoothstep(.183,.438,row1));
+       float hole=stitch*smoothstep(.32,.494,row1);
+       float furrow=1.-smoothstep(.13,1.63+fwidth(loc)*.52,bandLine);
+       float nearEdge=1.-smoothstep(1.3,4.3,length(fwidth(run)));
+       vec2 bandTex=vec2(vn(run*vec2(.133,.86)),vn(run*vec2(.619,.082)))-.5;
+       float fibreLayer=.623*bandTex.x+.433*bandTex.y;
+       float underBand=1.-smoothstep(10.,20.,loc);
+       float bleed=smoothstep(.14,.341,wobble)*(.47+.53*wbBraid);
+       vec3 bandTint=mix(vec3(.985,.976,.938),vec3(.841,.917,1.),wbBraid);
+       float bindingShade=1.+nearEdge*(.149*fibreLayer+.201*fleck-.164*furrow+.293*fineEdge-.373*splice)+.116*wobble+.092*threadMiss-.097*bleed;
+       bindingShade*=1.-.29*underBand*(1.-.61*wbBraid);
+       bindingShade+=tiny*(raised*(.55+.47*wbBraid)-.57*hole);
+       diffuseColor.rgb*=mix(vec3(1.),bandTint*bindingShade,onBand);
+       // Warps curve around the actual fold. The needle enters and exits
+       // a short distance apart. Fade individual passes at grazing angles.
+       vec2 rollP=wbWelt.xy;
+       float sash=step(2.5,wbWelt.z);
+       float binding=step(1.5,wbWelt.z);
+       float hem=step(.5,wbWelt.z);
+       float yarnAA=length(fwidth(rollP));
+       float grainAA=1.-smoothstep(.36,1.02,yarnAA);
+       float edgeAA=1.-smoothstep(.65,2.73,yarnAA);
+       float rollX=rollP.x;
+       float rollY=rollP.y;
+       float weftTint=vn(rollP*vec2(.133,.261))-.5;
+       float slubT=vn(rollP*vec2(.032,.583))-.5;
+       float rubT=vn(rollP*vec2(.013,.087));
+       float dyeT=vn(vec2(rollX*.28+weftTint*.21,rollY*.021))-.5;
+       float needle=rollY+.36*weftTint+.17*dyeT+.28*slubT;
+       float seam=abs(needle-42.24);
+       seam=mix(seam,min(abs(needle-15.36),abs(needle-38.47)),binding);
+       seam=mix(seam,min(abs(needle-3.16),abs(needle-35.59)),sash);
+       float bite=.5-abs(fract(.257*rollX+.139*weftTint+.108*rubT)-.5);
+       float needleRow=1.-smoothstep(.138,.472+.25*yarnAA,seam);
+       float knotT=needleRow*smoothstep(.042,.194,bite);
+       float pinHole=needleRow*(1.-smoothstep(.041,.153,bite));
+       float shadowT=1.-smoothstep(.142,1.58+.34*yarnAA,seam);
+       float folded=mix(abs(needle-48.62),abs(needle-42.37),binding);
+       folded=mix(folded,min(rollY,39.-rollY),sash);
+       float rollover=1.-smoothstep(.04,2.67+.31*yarnAA,folded);
+       float insideR=mix(smoothstep(51.,72.,rollY),smoothstep(43.1,49.6,rollY),binding);
+       float rimT=smoothstep(24.,28.,rollY)*(1.-smoothstep(28.,33.,rollY))*(1.-binding);
+       float overlaps=1.-smoothstep(.226,2.5,abs(rollX-.268*rollY-109.1));
+       float twistT=.071*sin(rollY*8.1+weftTint+.041*rollX)+.065*sin(rollX*9.13+.77*slubT);
+       float twillShade=.243*slubT+.211*weftTint+.173*dyeT;
+       float fullT=1.+.18*(rubT-.413)+edgeAA*twillShade+grainAA*twistT;
+       fullT*=1.+.134*rollover-.39*insideR-.248*rimT-.433*overlaps;
+       fullT*=1.+edgeAA*(knotT*(.659+.875*wbBraid)-.762*pinHole-.251*shadowT);
+       vec3 linenTint=mix(vec3(.977,.965,.957),vec3(1.047,1.154,1.281),wbBraid);
+       diffuseColor.rgb*=mix(vec3(1.),fullT*linenTint,hem);
+       threadHeight+=hem*(.000222*rollover-.000263*overlaps+grainAA*.000076*twistT+edgeAA*(.000189*twillShade+.000161*knotT-.000126*shadowT));
+       threadHeight+=onBand*(.000096*fibreLayer*tiny+.00036*raised*tiny+.000287*fineEdge*nearEdge-.000173*furrow*nearEdge-.00046*splice*nearEdge);
+      `:''}
+      ${iris?`
+       // Centre each iris on its own unflipped material tile. UVs follow the
+       // actual cornea as the gaze shifts, including the micro-saccades.
+       vec2 globe=(wbTea-(wbLocal.x>0.?wbPupils.xy:wbPupils.zw))*vec2(8.84,8.67);
+       float rho=length(globe);
+       float irisMask=1.-smoothstep(.912,1.052,rho);
+       float eyeTone=dot(diffuseColor.rgb,vec3(.299,.587,.114));
+       // Millimetres in head space, after skinning. The upper margin
+       // follows the same left/right shape weights as the lash geometry.
+       vec3 socket=(wbSocket*vec4(wbP,1.)).xyz;
+       float blink=socket.x>0.?wbBlink.x:wbBlink.y;
+       float cx=1000.*abs(socket.x)-30.3;
+       float cy=1000.*(socket.y-1.5);
+       float inner=max(.0,-cx);
+       float outer=max(.0,cx);
+       float topY=24.61+.059*cx-.0213*cx*cx-.0038*inner*inner;
+       float lowerY=17.79+.013*inner*inner+.0251*outer*outer;
+       float travel=max(.0,9.47-.0565*cx*cx+.073*cx);
+       float shadeMargin=topY-blink*travel-cy;
+       float upperShadow=smoothstep(-1.29,3.23,shadeMargin);
+       float lidSpace=1.-smoothstep(8.54,13.3,abs(cx));
+       float socketShade=(.483+.517*upperShadow)*(.626+.374*lidSpace);
+       float corner=1.-smoothstep(.24,2.93,length(vec2(cx+10.96,cy-19.77)));
+       float moisture=(1.-smoothstep(.0,.76+min(.62,fwidth(cy)*.39),abs(cy-lowerY-.164)))*lidSpace;
+       float pupil=1.-smoothstep(.329,.401,rho*(.831+.352*wbDay));
+       float corona=smoothstep(.332,.39,rho)*(1.-smoothstep(.77,.987,rho));
+       float fibre=fb(globe/max(.016,rho)*17.03);
+       float anterior=1.-smoothstep(.141,.591,globe.y);
+       float amber=1.043*eyeTone+.054*(.371+.947*fibre)*(.627+.698*anterior);
+       float streak=vn(vec2(44.61,3.76)*vec2(atan(globe.y,globe.x),rho));
+       amber*=.572+.86*streak;
+       amber*=.57+.48*(1.-smoothstep(.74,.927,rho));
+       amber*=.826+.21*smoothstep(-.29,.16,globe.y);
+       vec3 irisBase=mix(vec3(.011,.006,.004),vec3(1.,.522,.265)*amber,corona);
+       irisBase=mix(irisBase,vec3(.00168,.00141,.00136),pupil);
+       vec3 sclera=mix(vec3(eyeTone),diffuseColor.rgb,.792);
+       float canthus=smoothstep(.84,1.59,abs(globe.x));
+       float vessels=vn(globe*vec2(2.93,36.14)+.48*fb(globe*3.12));
+       sclera*=mix(vec3(.974,.967,.924),vec3(.864,.573,.509)*(.893+.157*vessels),canthus);
+       sclera*=1.-.193*smoothstep(.68,1.35,abs(globe.y));
+       float blood=vn(globe*vec2(7.2,62.3)+vec2(.517,3.02)*vn(globe*5.68));
+       sclera*=mix(vec3(.985,.951,.923),vec3(.864,.517,.451),canthus*smoothstep(.784,.968,blood));
+       float translucentWhite=smoothstep(1.,1.117,rho)*(1.-.54*canthus);
+       sclera+=vec3(.075,.064,.06)*(.51+.49*wbDay)*translucentWhite;
+       sclera*=mix(vec3(.979,.958,.94),vec3(.719,.298,.234),corner);
+       sclera*=mix(vec3(1.),vec3(.916,.729,.702),moisture*.63);
+       float limbus=1.-smoothstep(.007,.146,abs(rho-.938));
+       diffuseColor.rgb=mix(sclera,irisBase,irisMask)*socketShade*(1.-.171*limbus);
+       // Corneal dome in metres. Its gradient redirects reflected light.
+       float lensHeight=.000812*pow(1.-smoothstep(.0,1.218,rho),1.34);
+      `:''}
+      ${earth?`
+       vec2 loam=wbP.xz+vec2(.72,.26)*wbP.y;
+       float grain=vn(loam*371.);
+       float layer=fb(loam*65.);
+       float barkHeight=.00091*layer+.00037*grain;
+       diffuseColor.rgb*=.44+.753*layer+.528*grain-.23*wbWet;
+      `:''}
+      ${blade?`
+       // u advances by two on each blade. Blender exports the root at
+       // v=1. Reconstruct lamina coordinates in bind space before shading.
+       float indexLeaf=floor((wbTea.x+.164)*.5);
+       float selector=hash12(vec2(indexLeaf+.348,3.823));
+       vec2 chart=vec2(wbTea.x-2.*indexLeaf,1.-wbTea.y);
+       float axis=2.*abs(chart.x-.5);
+       float stem=1.-smoothstep(.012,.067+fwidth(axis),axis);
+       float s=chart.y;
+       float veinScale=mix(.729,1.197,selector);
+       float resolveVein=1.-smoothstep(.008,.084,fwidth(axis));
+       float rib=69.*axis*veinScale-5.1*s+1.69*vn(wbTea*vec2(8.,2.));
+       float fine=sin(rib)*(1.-smoothstep(.47,2.74,fwidth(rib)));
+       float ripe=smoothstep(.743,.963,selector);
+       float glint=.32+vn(wbTea*vec2(47.,4.))*.783;
+       float bladeMargin=smoothstep(.857,1.,axis);
+       float herb=smoothstep(.172,.324,s);
+       float basin=sin(clamp(s-.185,.0,.82)*3.82);
+       float curved=axis*(.924+.541*basin)+.073*sin(s*11.6+.64*selector);
+       float stria=vn(vec2(curved*(9.73+floor(6.31*selector)),s*3.71+selector));
+       float veinFade=1.-smoothstep(.011,.162,fwidth(axis));
+       float barb=abs(fract((s-.17*axis-.112*axis*axis)*(19.+7.*selector)+.331*stria)-.5);
+       float fork=(1.-smoothstep(.018,.108+fwidth(s)*6.,barb))*(1.-smoothstep(.34,.889,axis))*veinFade;
+       vec2 local=wbLocal.xy+vec2(.361,.744)*wbLocal.z;
+       float leafMark=fb(local*31.1);
+       float wrinkle=vn(wbTea*vec2(27.,129.));
+       float speck=vn(local*596.)*(1.-smoothstep(.00082,.00414,length(fwidth(local))));
+       float edge=smoothstep(.929,1.,axis);
+       float spots=smoothstep(.722,.911,leafMark+.103*wrinkle)*(.126+.874*ripe);
+       float tip=smoothstep(.935-.082*ripe,.994,s+.04*(wrinkle-.5));
+       vec3 green=mix(vec3(.619,.996,.649),vec3(.94,1.341,.739),selector);
+       green*=mix(vec3(.839,1.,1.16),vec3(1.274,1.17,.872),ripe);
+       float mottling=.611+.31*s+.495*leafMark+.11*fine+.197*bladeMargin+veinFade*(.321*(stria-.5)+.305*fork);
+       diffuseColor.rgb*=mix(vec3(1.862,1.376,1.034),green,herb)*mottling;
+       diffuseColor.rgb+=vec3(.102,.143,.037)*(.38+glint)*stem*veinFade;
+       diffuseColor.rgb+=vec3(.021,.024,.007)*edge*(.472+.7*ripe);
+       diffuseColor.rgb+=vec3(.038,.043,.018)*speck*(.131+.96*spots);
+       float dryTip=clamp(tip*(.186+.832*ripe)+spots*.746+.32*ripe*edge*(.47+wrinkle),0.,1.);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.319,.151,.034)*(.269+.946*leafMark),dryTip);
+       // Droplet lenses in lamina coordinates. An open blade catches rain
+       // well before one below the cornice or inside by the door.
+       float lamshelter=.127+.419*smoothstep(-1.49,-.41,wbP.z)+.454*smoothstep(-.03,1.94,wbP.z);
+       vec2 lamlensP=wbTea*vec2(9.177,66.361)+vec2(1.173,9.817);
+       vec2 lamcell=floor(lamlensP);
+       vec2 lamoffset=fract(lamlensP)-.5-.4*(vec2(hash12(lamcell+.038),hash12(lamcell+13.1))-.5);
+       float lamradius=.051+.192*pow(hash12(lamcell+2.117),2.);
+       float lamaperture=length(fwidth(lamlensP));
+       float lamoval=length(lamoffset*vec2(1.,.912))/lamradius;
+       float lamsoft=min(1.,.057+.352*lamaperture/lamradius);
+       float lamlens=(1.-smoothstep(1.-lamsoft,1.+lamsoft,lamoval))*(1.-smoothstep(.33,1.72,lamaperture/lamradius));
+       float lamfresh=clamp(wbWet*(.794*lamshelter+.206),0.,1.);
+       float lamsparkle=smoothstep(1.-.467*lamfresh,1.,hash12(lamcell+.739));
+       float drop=herb*resolveVein*lamsparkle*lamlens*(1.-edge);
+       float lampinLight=exp(-dot(lamoffset-.313*lamradius,lamoffset-.313*lamradius)*18./(lamradius*lamradius));
+       float veinHeight=(.000457*stem+.000142*stria+.000096*fine+.000099*glint+.00008*fork+.000489*drop*(1.-.716*clamp(lamoval,.0,1.)))*herb;
+      `:leaf?`
+       vec2 veins=(wbTea-.5)*vec2(2.,1.);
+       float stem=(1.-smoothstep(.013,.056+fwidth(veins.x),abs(veins.x)));
+       float herring=sin(76.*veins.y-7.*abs(veins.x))*(1.-smoothstep(.8,3.,76.*fwidth(veins.y)));
+       // Slow colour variation across crowns, veins and senescing tips.
+       float aging=clamp(.93*vn(wbP.xz*.41+wbP.y*.216)+.234*vn(xs*5.6)-.154,0.,1.);
+       float distanceToEdge=smoothstep(.537,1.,abs(veins.x))*smoothstep(.117,.439,veins.y+.5);
+       vec3 leafTone=mix(vec3(.658,.903,1.155),vec3(1.225,1.057,.758),aging);
+       diffuseColor.rgb*=leafTone*(.842+.236*vn(xs*14.3)+.042*herring);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.253,.134,.027),smoothstep(.712,.954,aging)*distanceToEdge*.72);
+       diffuseColor.rgb+=vec3(.048,.062,.014)*stem*(1.-smoothstep(.058,.206,fwidth(veins.x)));
+       ${rush?`
+         float lengthwise=54.3*veins.x+2.1*veins.y;
+         float parallelRib=sin(lengthwise)*(1.-smoothstep(.98,3.,fwidth(lengthwise)));
+         float blotch=vn(vec2(veins.x*2.74,veins.y*4.07)+wbP.x*8.19);
+         float withered=smoothstep(.792,1.127,wbTea.y+blotch*.281+aging*.321-.271);
+         diffuseColor.rgb=mix(diffuseColor.rgb*vec3(.854,.924,1.163),vec3(.354,.212,.043),withered);
+         diffuseColor.rgb*=(.81+.293*blotch+.112*parallelRib+.152*distanceToEdge)*(.234+.766*smoothstep(.024,.324,wbTea.y));
+       `:''}
+      `:''}
+      ${clayTile?`
+       vec2 faceUV=wbP.xy+wbP.z*vec2(.39,.927);
+       float nodule=fb(faceUV*23.19);
+       float smallGrain=vn(faceUV*499.);
+       float dither=mix(.5,smallGrain,1.-smoothstep(.001,.006,length(fwidth(faceUV))));
+       float mottled=fb(faceUV*6.047);
+       float tileWear=smoothstep(.654,.849,.832*nodule+.168*dither);
+       float kiln=vn(vec2(floor((wbP.x+7.43)/.190513+.5),floor(wbP.z*2.716)));
+       float salt=smoothstep(.627,.859,.67*mottled+.22*nodule+.11*smallGrain);
+       float grit=dither*.582+nodule*.96+tileWear;
+       diffuseColor.rgb*=vec3(.94,.989,1.04)*(.37+.446*mottled+.54*nodule+.31*dither+.23*(kiln-.5));
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.112,.127,.092),.613*tileWear);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.112,.139,.054),.75*salt);
+       diffuseColor.rgb*=1.-.29*wbWet*(.54+.46*mottled);
+      `:''}
+      ${bark?`
+       // Non-repeating bark layers keyed to the stem direction.
+       vec2 fissure=vec2(wbP.x+wbP.z*.819,wbP.y+.076*wbP.x);
+       float curr=fb(wbP.xz*5.1+wbP.y*vec2(.11,.32));
+       vec2 grooved=vec2(fissure.x*73.+curr*2.35+sin(6.12*wbP.y),fissure.y*3.8);
+       float narrow=vn(grooved);
+       float cut=(1.-smoothstep(.159,.466,narrow));
+       float scale=fb(fissure*vec2(183.,39.)+.562*curr);
+       float crinkle=fb(fissure*316.);
+       float trail=vn(fissure*vec2(18.2,2.1)+curr);
+       float wetBase=1.-smoothstep(1.,1.491+.431*trail,wbP.y);
+       float moss=smoothstep(.587,.842,.278*curr+.172*crinkle+.26*fb(fissure*5.8)+.247*trail+.197*wetBase);
+       float relief=.37*scale+.515*crinkle-.712*cut+.31*curr;
+       diffuseColor.rgb*=vec3(1.,1.071,1.152)*(.85+.84*relief);
+       float mineral=smoothstep(.691,.869,fb(fissure*13.49)+.182*(scale-.5));
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.159,.176,.113)*(.51+.91*crinkle),mineral*.646);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.086,.112,.049)*(.437+.635*trail+.471*crinkle),moss*.883);
+       // Counter-rotating charts follow the continuous bent trunk.
+       // One chart is always away from its tangent pinch. Blend before
+       // differentiating to avoid a hard seam or rotating bark on a bend.
+       if(wbTea.x>2.5){
+         vec2 polar=normalize(wbTea-4.);
+         vec2 pair=mat2(.891,-.454,.454,.891)*polar;
+         float windup=sin(2.49*wbP.y+.314*polar.x)+.713*vn(pair*3.3+wbP.y*1.761);
+         vec2 warp=pair*(18.8+1.22*windup)+.72*windup*vec2(1.01,-.889);
+         vec2 uvA=vec2(warp.x,wbP.y*4.77),uvBark=vec2(warp.y+18.61,wbP.y*3.86);
+         float weight=smoothstep(.154,.848,pair.x*pair.x);
+         float veilB=mix(vn(uvA),vn(uvBark),weight);
+         float cutB=mix(vn(uvA*vec2(1.819,1.314)+.783*veilB),vn(uvBark*vec2(1.762,1.471)+.883*veilB),weight);
+         float spotB=mix(fb(uvA*vec2(3.11,6.52)),fb(uvBark*vec2(3.49,6.41)),weight);
+         float trough=1.-smoothstep(.196,.451,.617*cutB+.383*veilB);
+         float resolution=1.-smoothstep(.028,.186,length(fwidth(pair)));
+         float detailB=mix(.53,spotB,resolution);
+         float wetRoot=clamp(wetBase+.234*wbWet,0.,1.);
+         float curlB=smoothstep(.362,.719,.768*veilB+.232*curr);
+         float flecks=smoothstep(.581,.857,mix(.25*curr+.253*trail+.24*crinkle+.297*detailB,.379*detailB+.267*trail+.35*curr,wetRoot));
+         vec3 baseB=vec3(.111,.079,.058)*(.573+.39*curr+.187*crinkle);
+         baseB*=.341+.552*detailB+.281*veilB+.309*curlB;
+         baseB*=1.-.737*trough;
+         baseB=mix(baseB,vec3(.154,.165,.128)*(.634+.384*detailB),.809*flecks);
+         baseB=mix(baseB,vec3(.055,.089,.031)*(.4+.36*curr+.714*detailB),clamp(moss*(1.+1.2*wetRoot),0.,1.));
+         diffuseColor.rgb=mix(diffuseColor.rgb,baseB*(1.-.286*wetRoot),.611);
+         relief=mix(relief,.221*curr+.53*detailB+.281*curlB+.162*crinkle-.626*trough,.724);
+       }
+       diffuseColor.rgb*=.45+.55*smoothstep(.929,1.22+.34*curr,wbP.y);
+      `:''}
+      ${wall?`
+       vec2 limeUV=wbP.xy+wbP.z*vec2(.836,.378);
+       float dampRise=fb(limeUV*3.93);
+       float trickles=vn(limeUV*vec2(25.,1.64));
+       float wash=fb(limeUV*1.475);
+       float baseLuma=dot(diffuseColor.rgb,vec3(.26,.62,.12));
+       float limeMargin=1.-smoothstep(.06,.67,abs(wbP.y-1.752));
+       float tide=(1.-smoothstep(.999,1.17+.47*dampRise+.073*trickles,wbP.y));
+       float salts=smoothstep(.728,.86,.619*trickles+.381*dampRise);
+       float spall=fb(limeUV*15.93);
+       diffuseColor.rgb*=mix(vec3(1.059,1.077,1.121),vec3(.48,.531,.384),tide*(.63+.365*spall));
+       diffuseColor.rgb*=1.-.24*salts*smoothstep(2.248,3.905,wbP.y);
+       float limewash=smoothstep(.246,.867,.542*wash+.458*spall);
+       float aging=smoothstep(.58,.8,.682*wash+.223*spall+.189*trickles);
+       diffuseColor.rgb=mix(diffuseColor.rgb,diffuseColor.rgb*vec3(1.27,1.224,1.067),limewash*.77);
+       diffuseColor.rgb*=1.-.416*wbWear*aging;
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.879,.822,.764)*min(.504,baseLuma+.062),.126*limeMargin);
+      `:''}
+      ${ceramic?`
+       vec2 clayPoint=wbLocal.xy+wbLocal.z*vec2(.823,-.646);
+       float granule=mix(.5,vn(clayPoint*1538.),1.-smoothstep(.00055,.0016,length(fwidth(clayPoint))));
+       float inclusion=vn(clayPoint*465.);
+       float strata=clamp(.46+.489*sin(wbLocal.y*1191.+.51*sin(123.*clayPoint.x))*(1.-smoothstep(.333,2.45,fwidth(wbLocal.y)*1191.)),0.,1.);
+       float grain=(inclusion-.5)*.129+(granule-.5)*.21+(strata-.5)*.034;
+       float pigment=fb(clayPoint*84.);
+       diffuseColor.rgb*=vec3(.963,.979,1.018)*(.92+.178*pigment+grain*${clay?'1.4':'.49'});
+       diffuseColor.rgb*=1.-smoothstep(.838,.997,inclusion)*${clay?'.296':'.086'};
+       diffuseColor.rgb+=vec3(.107,.096,.057)*smoothstep(.88,.989,granule)*${clay?'1.':'.16'};
+      `:''}
+      ${tea?`
+       vec2 teaUV=(wbTea-.5)*2.068;
+       float edgeLength=length(teaUV);
+       float film=vn(teaUV*8.);
+       // Amber backscatter across a shallow bowl and a thin, darker meniscus.
+       diffuseColor.rgb*=mix(vec3(.43,.407,.338),vec3(1.88,1.391,.664),smoothstep(.22,.97,edgeLength));
+       diffuseColor.rgb*=(.926+.143*film)*(1.-.612*smoothstep(.947,.999,edgeLength));
+      `:''}
+      ${skin?`
+       vec3 sideP=vec3(abs(wbLocal.x),wbLocal.yz);
+       float mask=smoothstep(1.397,1.424,wbLocal.y)*smoothstep(.046,.122,wbLocal.z);
+       float upperLid=1.-smoothstep(.09,1.,length((sideP.xy-vec2(.031,1.526))*vec2(36.,66.)));
+       float socket=1.-smoothstep(.18,1.,length((sideP.xy-vec2(.031,1.519))*vec2(34.,49.)));
+       float flush=1.-smoothstep(.08,1.,length((sideP.xy-vec2(.043,1.49))*vec2(32.,39.)));
+       // Neutral-mesh vermilion border and aperture, in metres, sampled
+        // across the centre, at x=9 mm and at x=18 mm. Keep the cleft with
+        // the mouth as the corners rise. Dye falls off before the philtrum.
+        float mouthSpan=clamp(sideP.x/.023,0.,1.);
+        float seamY=1.44973+.00112*mouthSpan+.00021*sin(wbLocal.x*172.);
+        float archY=.0011*exp(-pow(abs(sideP.x-.006)*219.,2.));
+        float edgeY=mix(.00924,.0111+archY,smoothstep(-.001,.001,wbLocal.y-seamY));
+        float lips=(1.-smoothstep(.65,1.147,length(vec2(mouthSpan,(wbLocal.y-seamY)/edgeY))))
+                    *smoothstep(1.434,1.441,wbLocal.y);
+       float nose=1.-smoothstep(.17,1.,length((sideP.xy-vec2(.003,1.481))*vec2(61.,83.)));
+       // Parameterise around the head, including the jaw. The former
+        // planar projection stretched on the cheek receding from camera.
+        vec2 planeSkin=wbLocal.xy+wbLocal.z*vec2(.651,.152);
+        vec2 relative=wbLocal.xz-vec2(0.,.056);
+        float depthP=length(relative);
+        vec2 headSheet=vec2(.083*atan(relative.x,relative.y+.000001),wbLocal.y+.222*(depthP-.084));
+        vec2 poreUV=mask>.01?headSheet:planeSkin;
+       float resolved=1.-smoothstep(.00042,.0021,length(fwidth(poreUV)));
+       vec2 spore=mat2(.912,.409,-.409,.912)*poreUV;
+        float dot1=vn(spore*1644.);
+        float dot2=vn(poreUV*2017.3+.137*dot1);
+        float detail=mix(.5,.607*dot1+.393*dot2,resolved);
+       float freckle=vn(poreUV*352.+.17);
+       float rail=smoothstep(.106,.14,wbLocal.z)*mask;
+       float lower=(1.-smoothstep(1.443,1.477,wbLocal.y-.034*sideP.x))*(1.-lips)*mask;
+       float stubble=lower*mix(.65,.86,smoothstep(.21,.72,detail));
+       float damp=(nose+.57*flush+.45*upperLid+lips)*mask;
+       float temple=smoothstep(.023,.065,sideP.x)*mask;
+       float jaw=(1.-smoothstep(1.46,1.485,wbLocal.y))*smoothstep(1.401,1.438,wbLocal.y)*(1.-lips);
+       float neck=1.-smoothstep(1.373,1.439,wbLocal.y);
+       // Shadow the lower alar crease, the fold from the nose to the
+       // mouth corner, and the edge of the lower eyelid over the cheek.
+       float score=sideP.x-.0164-(1.477-sideP.y)*.446;
+       float cr=1.-smoothstep(.00042,.00268,abs(score-.0012*freckle));
+       float smile=cr*smoothstep(1.444,1.468,sideP.y)*(1.-smoothstep(1.475,1.487,sideP.y));
+       float alar=1.-smoothstep(.018,1.,length((sideP.xy-vec2(.0094,1.4782))*vec2(137.,228.)));
+       float slit=1.-smoothstep(.0,.91,length((sideP.xy-vec2(.0112,1.4779))*vec2(186.,496.)));
+       float cheekLine=sideP.y-1.5112-9.*(sideP.x-.029)*(sideP.x-.029)+.00071*sin(183.*sideP.x);
+       float edgeMask=smoothstep(.013,.023,sideP.x)*(1.-smoothstep(.036,.052,sideP.x));
+       float trough=1.-smoothstep(.00016,.00145,abs(cheekLine));
+       float under=(1.-smoothstep(.001,.0081,abs(cheekLine-.002)))*edgeMask;
+       float lipGap=abs(sideP.y-seamY);
+       float lineLip=(1.-smoothstep(.00013,.00101,lipGap))*(1.-smoothstep(.012,.024,sideP.x));
+       float pores=1.-smoothstep(.141,.421,detail);
+        // Isotropic, submillimetre pores at macro distances. Jitter the
+        // sites in a locally warped chart, fade before they become points.
+        vec2 cellP=spore*2013.21+vec2(.377*vn(poreUV*714.),.39*vn(poreUV*544.));
+        float aaP=max(length(dFdx(cellP)),length(dFdy(cellP)));
+        vec2 tileP=floor(cellP);
+        vec2 randP=vec2(hash12(tileP+12.719),hash12(tileP+5.317));
+        vec2 centreP=fract(cellP)-.5-.556*(randP-.5);
+        float widthP=hash12(tileP+31.459);
+        float rp=length(centreP*vec2(1.12,.884));
+        float nearPit=mask*(1.-lips)*(1.-smoothstep(.212,.785,aaP));
+        float poreDisk=(1.-smoothstep(.017,.11+.061*widthP+.137*aaP,rp))*widthP;
+        float oilRim=exp(-pow(18.*abs(rp-.129-.028*widthP),2.))*widthP;
+        pores=mix(pores,.164*pores+1.16*poreDisk,nearPit);
+        diffuseColor.rgb*=1.+nearPit*(.071*oilRim-.263*poreDisk);
+       // Small interrupted folds over the frontalis. Work in the neutral
+       // head mesh so the line is carried by the expression blend shapes.
+       float browX=wbLocal.x+.0042;
+       float browBreak=vn(vec2(browX*73.+.16,wbLocal.y*203.));
+       float browSlant=.00179*sin(84.*browX-.46)+.12*browX*browX+.001061*(freckle-.5)+.00182*(browBreak-.5);
+       float browFold=abs(wbLocal.y-1.5447-browSlant-.00069*cos(49.6*sideP.x));
+       float browMask=(.18+.824*smoothstep(.247,.861,browBreak))*(1.-smoothstep(.011,.042,abs(browX)));
+       float browWrinkle=(1.-smoothstep(.00008,.00078,browFold))*browMask;
+       float foldMap=rail*(.62*smile+.86*alar+.37*edgeMask*trough+.37*lineLip+.193*browWrinkle);
+       float browArc=wbLocal.y-1.5528-.00177*sin(47.*wbLocal.x+.491)-.00063*freckle+.00079*browSlant*330.-.00212*(browBreak-.391);
+       float forehead=(1.-smoothstep(.00018,.00097,abs(browArc)))*(1.-smoothstep(.019,.045,sideP.x));
+       float fan=(sideP.y-1.5189-.000754*sin(213.*sideP.x));
+       float tail=smoothstep(.041,.048,sideP.x)*(1.-smoothstep(.05,.061,sideP.x));
+       float creaseA=1.-smoothstep(.00012,.00096,abs(fan+.216*(sideP.x-.047)));
+       float creaseB=1.-smoothstep(.00012,.00092,abs(fan+.00331+.48*(sideP.x-.046)));
+       float furrow=rail*(.19*forehead*browMask+.53*(creaseA+.7*creaseB)*tail);
+       float upperLip=rail*smoothstep(1.46,1.465,sideP.y)*(1.-smoothstep(1.469,1.478,sideP.y))*(1.-smoothstep(.013,.021,sideP.x));
+       float softBeard=pores*resolved*upperLip;
+       float roughSkin=.557*detail+.523*freckle+foldMap*4.14+furrow*1.82+nearPit*(.276*poreDisk-.098*oilRim);
+       // Local creases respect the sculpted socket and the underside
+       // of the nose. A damp lower rim catches skylight in profile.
+       vec2 inlet=vec2(sideP.x-.00884-.192*(.14518-sideP.z),sideP.z-.14518);
+       float hollow=(1.-smoothstep(.59,1.13,length(inlet*vec2(247.,229.))))*(1.-smoothstep(1.4834,1.4871,sideP.y))*smoothstep(1.474,1.4773,sideP.y);
+       float rimWet=(1.-smoothstep(.00015,.00074,abs(sideP.y-1.51636+.0003*(freckle-.5)-13.82*(sideP.x-.029)*(sideP.x-.029))))*rail*edgeMask;
+       float lowerFold=(1.-smoothstep(.0001,.0012,abs(cheekLine+.00184+.23*max(.0,sideP.x-.032))))*rail*edgeMask;
+       float foldLid=(1.-smoothstep(.0001,.00124,abs(sideP.y-1.52856+25.*pow(abs(sideP.x-.03),2.))))*rail*edgeMask;
+       float philtrum=(1.-smoothstep(.0001,.0041,sideP.x))*rail*smoothstep(1.461,1.465,sideP.y)*(1.-smoothstep(1.471,1.476,sideP.y));
+       float redLine=1.-smoothstep(.00036,.0034,abs(sideP.y-seamY));
+       float dry=pow(abs(sin(1742.*sideP.x+4.02*freckle+.64*detail)),3.)*redLine*lips;
+       float crease=foldLid*.346+lowerFold*.126+philtrum*.224+dry*.153;
+       damp+=.94*rimWet+.44*redLine*lips;
+       roughSkin+=crease*5.51;
+       diffuseColor.rgb*=1.-.219*crease;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.201,.107,.085),hollow);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.052,.867,.827),rail*edgeMask*(under*.5+rimWet+foldLid*.51));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.956,.755,.739),rail*redLine*(1.-smoothstep(.017,.023,sideP.x)));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.924,.922,.935),rail*edgeMask*under);
+       float bridge=(1.-smoothstep(.0032,.0083,sideP.x))*(1.-smoothstep(.019,.029,abs(1.501-sideP.y)))*rail;
+       damp+=.422*bridge;
+       diffuseColor.rgb*=1.-.116*furrow-.132*softBeard;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.838,.862,.887),upperLip);
+       vec2 saltUV=wbLocal.xy+wbLocal.z*vec2(.461,.274);
+       float speck=vn(saltUV*234.);
+       diffuseColor.rgb*=1.-.145*smoothstep(.821,.968,speck)*mask*resolved;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.94,.944,.952),under*rail);
+       diffuseColor.rgb*=1.-min(.57,rail*(.178*smile+.293*alar+.394*slit+.113*edgeMask*trough+.192*lineLip+.041*browWrinkle));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.71,.792,.854),.51*jaw*mask);
+       float beard=jaw*mask*smoothstep(.003,.019,abs(sideP.y-1.456)+sideP.x*.41);
+       diffuseColor.rgb*=1.-(.132*pores*beard+.027*pores*rail)*resolved;
+       float age=fb((sideP.xy+wbLocal.z*vec2(.703,.259))*142.);
+       diffuseColor.rgb*=1.-.174*temple*smoothstep(.59,.878,age);
+       diffuseColor.rgb*=1.-.231*neck*smoothstep(1.352,1.401,wbLocal.y);
+       float hairline=smoothstep(1.54,1.594,wbLocal.y+.022*smoothstep(.033,.078,sideP.x));
+       diffuseColor.rgb*=vec3(.681,.677,.656)*(.922+.092*freckle+.056*detail);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.883,.868,.916),clamp((socket+upperLid*.54)*rail,0.,1.));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.016,.883,.831),min(1.,flush*.721+nose+lips)*mask);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.718,.744,.807),stubble);
+       float roots=1.564+.0053*pow(abs(sin(39.*wbLocal.x+.154)),2.)+.0019*sin(154.*wbLocal.x)-.016*smoothstep(.045,.061,sideP.x);
+       float follicleP=wbLocal.x-.146*(wbLocal.y-1.559)+.246*wbLocal.z+.00087*age;
+       float hairT=vn(vec2(follicleP*1571.2,wbLocal.y*218.51));
+       float marginY=wbLocal.y+.0031*(detail-.5)+.0036*(hairT-.5)+.0051*(age-.5);
+       float shortHair=smoothstep(roots-.0037,roots+.0068,marginY);
+       float downSoft=smoothstep(roots-.0117,roots+.0023,marginY)*(1.-shortHair);
+       float rootsTone=(.17+.468*hairT)*downSoft*smoothstep(.097,.116,wbLocal.z);
+       float scalp=smoothstep(.074,.1,wbLocal.z)*(1.-smoothstep(.058,.067,sideP.x));
+       diffuseColor.rgb*=mix(1.-.414*hairline-.591*rootsTone,.019+.035*detail,shortHair*scalp);
+       float sideLine=1.496+.045*smoothstep(.077,.099,wbLocal.z)+.026*smoothstep(.08,.116,wbLocal.z);
+       float temples=smoothstep(.055,.069,wbLocal.z)*(1.-smoothstep(.088,.112,wbLocal.z))*smoothstep(.052,.067,sideP.x);
+       float faded=smoothstep(sideLine-.005,sideLine+.021,wbLocal.y+.0093*(detail-.5));
+       diffuseColor.rgb*=mix(1.,.16+.24*detail,temples*faded);
+       diffuseColor.rgb*=1.-.11*mask*smoothstep(.76,.98,freckle);
+       // Rest-frame follicle directions, shorter around the upper lip.
+       float nearFace=1.-smoothstep(.00077,.00224,length(fwidth(wbLocal)));
+       float jowl=sideP.y-(1.434+.398*sideP.x+.0031*sin(71.*sideP.x+.11));
+       float sideburnLine=smoothstep(.049,.062,sideP.x)*(1.-smoothstep(1.489,1.517,sideP.y));
+       float jawShade=max(sideburnLine,1.-smoothstep(-.004,.014,jowl));
+       float bowCurve=1.465+.0021*cos(138.*sideP.x)-.135*sideP.x;
+       float moustache=(1.-smoothstep(.002,.0067,abs(sideP.y-bowCurve)))*
+          smoothstep(.0004,.0049,sideP.x)*(1.-smoothstep(.014,.023,sideP.x));
+       float chinPatch=(1.-smoothstep(.003,.009,abs(sideP.y-1.442)))*(1.-smoothstep(.009,.016,sideP.x));
+       float hairZone=clamp(jawShade+.726*chinPatch+1.203*moustache,0.,1.)*(1.-.96*lips)*smoothstep(1.39,1.438,sideP.y)*mask;
+       vec2 skinPlane=wbLocal.xy+wbLocal.z*vec2(.369,.197);
+       float toneNoise=fb(skinPlane*179.);
+       vec2 growth=vec2(sideP.x-.337*sideP.y+wbLocal.z*.16,sideP.y+.211*wbLocal.z);
+       float strands=vn(growth*vec2(1542.,642.)+.61*toneNoise);
+       // Short tapered stubble rooted in the neutral pose. Work on the
+        // two sides of the jaw in different charts, with irregular growth,
+        // then transition to unresolved pigment within a single pixel.
+        vec2 follicle=headSheet*vec2(893.,812.);
+        follicle.x+=.137*follicle.y+.439*vn(headSheet*245.);
+        follicle.y+=.404*vn(headSheet*387.);
+        vec2 rootCell=floor(follicle);
+        float seedA=hash12(rootCell+13.319);
+        float seedB=hash12(rootCell+29.37);
+        float seedC=hash12(rootCell+75.21);
+        float seedD=hash12(rootCell+191.63);
+        vec2 root=fract(follicle)-.5-vec2(.63,.431)*(vec2(seedA,seedB)-.5);
+        vec2 lean=vec2((.19-.31*moustache)*sign(wbLocal.x)+.93*(seedC-.5),-1.);
+        float whiskerHalf=.043+.177*seedD;
+        float localHairT=dot(lean,root)/dot(lean,lean);
+        float tAlong=clamp(localHairT,-whiskerHalf,whiskerHalf);
+        float taper=1.-smoothstep(-whiskerHalf,whiskerHalf,tAlong);
+        float shaft=length(root-lean*tAlong);
+        float wHair=.022+.023*taper;
+        float hairFoot=max(length(dFdx(follicle)),length(dFdy(follicle)));
+        float widthHair=max(.018,.407*hairFoot);
+        float single=(1.-smoothstep(wHair-widthHair,wHair+widthHair,shaft))*min(1.,wHair/widthHair);
+        float resolvedHair=(1.-smoothstep(.23,.929,hairFoot))*smoothstep(.012,.093,sideP.z);
+        float hairMix=resolvedHair*hairZone*(.34+.658*seedC);
+        float rootShade=1.-smoothstep(.012,.153,length(root+lean*whiskerHalf));
+        roughSkin+=hairMix*(.482*rootShade-.457*single);
+        diffuseColor.rgb*=1.-hairMix*(.762*single+.201*rootShade);
+        float depthOfHair=hairZone*(.127+.159*toneNoise+(.127-.096*resolvedHair)*smoothstep(.54,.839,strands)*nearFace);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.066,.12,.169),depthOfHair);
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.414,.396,.365),.18*nearFace*hairZone*smoothstep(.882,.998,strands));
+       float ledgeLip=1.-smoothstep(.001,.0066,abs(sideP.y-seamY));
+       float lipBow=smoothstep(.007,.013,sideP.x)*(1.-smoothstep(.019,.028,sideP.x));
+       vec2 foldUV=vec2(1000.*(wbLocal.x-.098*(sideP.y-1.451)),(sideP.y-seamY)*1000.);
+        float ridges=fb(foldUV*vec2(1.52,.253)+.372*vn(foldUV*.51));
+        float corneum=vn(foldUV*vec2(3.475,.739)+.756*ridges);
+        float lipClose=1.-smoothstep(.103,.611,length(fwidth(foldUV)));
+        float peakLip=smoothstep(.573,.792,ridges);
+        float sipCrack=1.-smoothstep(.219,.362,ridges);
+        float fissures=sin(2587.*wbLocal.x+3.94*toneNoise+67.*sideP.y);
+        float scaleLip=lips*rail*lipClose;
+        roughSkin+=scaleLip*(.697*sipCrack-.394*peakLip-.725*(corneum-.5));
+        diffuseColor.rgb*=1.+scaleLip*(.137*peakLip-.193*sipCrack+.114*(corneum-.5));
+        damp+=scaleLip*(.094+.241*peakLip-.289*sipCrack);
+       float lipHue=rail*max(lips,.569*ledgeLip*lipBow);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.903,.948,1.032)*(.974+.064*nearFace*fissures),lipHue);
+       float canal=1.-smoothstep(.0001,.00118,abs(sideP.y-seamY));
+       diffuseColor.rgb*=1.-.274*canal*lips*nearFace;
+       float cornerSpot=1.-smoothstep(.11,1.,length((sideP.xy-vec2(.0217,1.4508))*vec2(267.,401.)));
+       diffuseColor.rgb*=1.-.315*cornerSpot*rail;
+       float underNose=1.-smoothstep(.05,1.,length((sideP.xy-vec2(.0102,1.4772))*vec2(101.,158.)));
+       diffuseColor.rgb*=1.-.211*underNose*rail;
+       float cheekMap=rail*(1.-smoothstep(.06,1.,length((sideP.xy-vec2(.0364,1.496))*vec2(33.4,37.3))));
+       float cheekPores=vn((skinPlane+vec2(.477,.159))*1176.);
+       float pitting=1.-smoothstep(.113,.336,cheekPores);
+       float redness=fb((wbLocal.xy+wbLocal.z*vec2(.106,.473))*132.);
+       float rose=cheekMap*redness+nose*mask*.52;
+       float warmth=clamp(rose*.526+flush*freckle*.371*mask,.0,1.);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.062,.752,.706),warmth);
+       diffuseColor.rgb*=1.-(.089*cheekMap+.122*mask*nose)*pitting*nearFace;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.807,.528,.374),.825*smoothstep(.831,.943,toneNoise)*rail);
+       float alarEdge=smoothstep(.004,.016,sideP.x)*(1.-smoothstep(.018,.034,sideP.x));
+       float mouthLine=abs(score+.0026-.00127*toneNoise);
+       float cheekCrease=rail*(1.-smoothstep(.00032,.00287,mouthLine))*alarEdge*smoothstep(1.446,1.452,sideP.y)*(1.-smoothstep(1.475,1.48,sideP.y));
+       float upper=rail*edgeMask*smoothstep(1.522,1.524,sideP.y)*(1.-smoothstep(1.5275,1.53,sideP.y));
+       float fold1=1.-smoothstep(.00012,.0013,abs(cheekLine-.00362+.126*(sideP.x-.031)-.0007*toneNoise));
+       float ageMark=(.42*cheekCrease+.48*smile)*smoothstep(1.452,1.471,sideP.y)*(1.-smoothstep(1.475,1.48,sideP.y));
+       float canthus=1.-smoothstep(.18,1.,length((sideP.xy-vec2(.0435,1.5213))*vec2(117.,278.)));
+       float earBand=smoothstep(.066,.079,sideP.x)*(1.-smoothstep(.08,.116,sideP.z))*smoothstep(1.45,1.489,sideP.y)*(1.-smoothstep(1.534,1.564,sideP.y));
+       float cartilage=earBand*(1.-smoothstep(.029,.068,abs(sideP.z-.049)));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.092,.722,.683),cartilage*.71);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.721,.39,.311),.512*upper+.631*canthus*mask);
+       float eyeBag=fold1*rail*edgeMask*(.418+.669*toneNoise);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.737,.613,.667),min(1.,eyeBag*.413+under*.309*rail+ageMark));
+       float crow=furrow*(.511+.867*freckle)+eyeBag*.567;
+       float creases=rail*(1.-smoothstep(.000081,.00069,abs(browFold-.00463-.0011*toneNoise)))*browMask;
+       diffuseColor.rgb*=1.-nearFace*(.057*creases+.084*crow);
+       roughSkin+=nearFace*(.511*cheekPores+.324*pitting*cheekMap+2.934*crow+.613*creases-.714*ageMark+.546*strands*hairZone+.277*lipHue*fissures);
+       // Sebum follows the narrow nose ridge and lower rim. Keep
+       // the cheek and the broad vermilion out of the same specular band.
+       float cheekOil=cheekMap*(.213+.318*freckle+.16*redness);
+       damp=clamp(.476*damp+.198*cheekOil+.117*cheekPores*mask+.112*bridge+.21*rimWet,.0,1.);
+       float malar=length((sideP.xy-vec2(.0384,1.503))*vec2(35.,87.));
+       float planeBreak=length((sideP.xy-vec2(.047,1.474))*vec2(49.,41.));
+       float lowerTear=abs(cheekLine+.002-.23*max(0.,.022-sideP.x));
+       float lowerArc=(1.-smoothstep(.00047,.0042,lowerTear))*rail*edgeMask;
+       float rollMalar=rail*(1.-smoothstep(.17,1.38,malar));
+       float shadowMalar=mask*(1.-smoothstep(.19,1.54,planeBreak));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.091,.946,.911),rollMalar*(.6+.38*toneNoise));
+       diffuseColor.rgb*=1.-.153*shadowMalar-.19*lowerArc-.056*eyeBag;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.722,.657,.696),rail*socket*(.86+.14*age));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.897,.975,1.013),.38*rail+.38*lipHue);
+       ${portrait?`
+       // Creases become shorter towards the ear and taper near the eyes.
+       // Age and beard density belong to this individual in the project.
+       float yrs=wbCharacter.x,beardDepth=wbCharacter.y;
+       float laugh=abs(cheekLine+.00256-.0008*fb(wbLocal.xy*132.));
+       float weathered=rail*yrs;
+       float crows=(1.-smoothstep(.00019,.00135,laugh))*edgeMask;
+       float furrows=furrow+1.56*foldMap+.53*crows;
+       float sideburn=smoothstep(.038,.056,sideP.x)*smoothstep(1.438,1.473,sideP.y)*(1.-smoothstep(1.479,1.502,sideP.y+.0017*freckle));
+       float line=sideP.y-1.4436-.616*max(.0,sideP.x-.013)-.0041*(freckle-.5);
+       float whorl=smoothstep(.002,.009,abs(sideP.y-1.4541)+.35*max(.0,sideP.x-.013));
+       float chinHair=whorl*(1.-smoothstep(-.002,.012,line))*(1.-lips);
+       float muzzle=smoothstep(1.458,1.464,sideP.y)*(1.-smoothstep(1.466,1.474,sideP.y+.32*sideP.x))*(1.-smoothstep(.014,.027,sideP.x));
+       float chin=clamp(max(chinHair,sideburn)+muzzle,0.,1.)*mask*beardDepth;
+       // Resolve separate silver whiskers only inside their projected footprint.
+       // The filtered component estimates the silver-weighted mean after
+       // shaving, varying over clumps and along the sides of the jaw.
+       vec2 fibreUV=vec2(poreUV.x-.21*sideP.y,poreUV.y)*vec2(1764.,607.);
+       float footprint=max(length(dFdx(fibreUV)),length(dFdy(fibreUV)));
+       float sharpFibre=1.-smoothstep(.42,1.42,footprint);
+       float rawFibre=vn(fibreUV);
+       float bristle=mix(.5,rawFibre,sharpFibre);
+       float fringe=vn(skinPlane*vec2(89.,59.)+vec2(2.674,19.321));
+       float saltBed=.145+.143*(fringe-.5);
+       float fleckMask=smoothstep(.697,.796,rawFibre)*(.71+.29*freckle);
+       float salt=mix(saltBed,fleckMask,sharpFibre);
+       float shave=.723+.18*(freckle-.5)*nearFace+.332*(bristle-.5)+.073*(fringe-.5);
+       diffuseColor.rgb*=1.-.412*weathered*min(1.,furrows);
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.849,.781,.766),weathered*(flush+.55*socket));
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.022,.015,.014)+salt*vec3(.173,.157,.132),chin*shave);
+       roughSkin+=.844*yrs*furrows+.88*chin*bristle;
+       `:''}
+       // A soft return from the doorway lies under the brow. Let the
+       // transition vary near each inner canthus, away from the tear line.
+       float eyeInner=smoothstep(1.499,1.518,sideP.y)*(1.-smoothstep(1.518,1.531,sideP.y))*rail*edgeMask;
+       float waterRim=rimWet*(.28+.72*toneNoise);
+       float lowerLid=exp(-pow(167.*abs(cheekLine-.00314),2.))*edgeMask*rail;
+       diffuseColor.rgb*=1.+.137*eyeInner;
+       diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.519,.228,.138),.088*lowerLid);
+       float hueIsland=fb(wbLocal.xy*vec2(44.,62.)+vec2(.351,.622)*wbLocal.z*65.);
+       float nearPore=1.-smoothstep(.00041,.00126,length(fwidth(sideP)));
+       float templeSpot=smoothstep(.68,.91,hueIsland)*rail;
+       float grains=smoothstep(.69,.967,detail)*smoothstep(.497,.796,freckle)*rail;
+       diffuseColor.rgb*=mix(vec3(1.),vec3(.794,.523,.332),templeSpot*.287+grains*.586*nearPore);
+       // The ear helix and the softer lobe scatter more than the cheek.
+       float rimLobe=cartilage*(1.-smoothstep(1.469,1.488,sideP.y));
+       diffuseColor.rgb*=mix(vec3(1.),vec3(1.149,1.031,1.014),rimLobe);
+       roughSkin+=.274*nearPore*(detail+freckle)*rail;
+       float nail=0.,capillary=0.;
+       float handRegion=smoothstep(.388,.426,sideP.x)*(1.-smoothstep(1.,1.052,sideP.y));
+       float palmAA=length(fwidth(sideP))*1000.;
+       if(handRegion>.0){
+          vec3 digit=sideP*1000.;
+          float tissue=fb(vec2(digit.y-.461*digit.x,digit.z+.214*digit.x)*.391);
+          float textureFade=1.-smoothstep(.36,1.71,palmAA);
+          float softFade=1.-smoothstep(1.03,4.81,palmAA);
+          vec4 bed=vec4(9.,9.,.0,95.);
+          plateAt(bed,digit,vec3(415.01,958.93,300.32),vec3(-0.43,-0.63,0.64),vec3(-0.47,0.77,0.44),vec2(6.10,6.38));
+          plateAt(bed,digit,vec3(484.89,916.84,333.19),vec3(-0.02,-0.77,0.64),vec3(0.72,0.43,0.54),vec2(5.01,6.41));
+          plateAt(bed,digit,vec3(511.00,888.89,314.58),vec3(0.06,-0.70,0.72),vec3(0.85,0.42,0.33),vec2(5.21,6.35));
+          plateAt(bed,digit,vec3(524.97,879.09,283.88),vec3(0.20,-0.79,0.59),vec3(0.87,0.41,0.26),vec2(4.92,5.93));
+          plateAt(bed,digit,vec3(518.76,884.61,246.96),vec3(0.02,-0.68,0.73),vec3(0.94,0.26,0.22),vec2(4.22,5.14));
+          vec3 creaseField=vec3(.0);
+          creaseField+=jointAt(digit,vec3(433.81,983.31,248.94),vec3(-0.50,-0.31,0.81),vec3(-0.47,0.77,0.44),1.466,tissue);
+          creaseField+=jointAt(digit,vec3(421.34,970.21,280.95),vec3(-0.31,-0.41,0.86),vec3(-0.47,0.77,0.44),1.304,tissue);
+          creaseField+=jointAt(digit,vec3(481.90,959.56,279.76),vec3(0.13,-0.55,0.82),vec3(0.72,0.43,0.54),1.365,tissue);
+          creaseField+=jointAt(digit,vec3(485.33,945.15,301.33),vec3(0.06,-0.61,0.79),vec3(0.72,0.43,0.54),1.150,tissue);
+          creaseField+=jointAt(digit,vec3(484.77,929.30,318.47),vec3(-0.01,-0.66,0.75),vec3(0.72,0.43,0.54),1.023,tissue);
+          creaseField+=jointAt(digit,vec3(498.32,947.80,262.21),vec3(0.22,-0.74,0.63),vec3(0.85,0.42,0.33),1.372,tissue);
+          creaseField+=jointAt(digit,vec3(505.91,922.51,283.82),vec3(0.17,-0.75,0.64),vec3(0.85,0.42,0.33),1.156,tissue);
+          creaseField+=jointAt(digit,vec3(508.67,901.37,301.97),vec3(0.11,-0.73,0.67),vec3(0.85,0.42,0.33),1.028,tissue);
+          creaseField+=jointAt(digit,vec3(506.03,939.49,245.10),vec3(0.33,-0.80,0.50),vec3(0.87,0.41,0.26),1.270,tissue);
+          creaseField+=jointAt(digit,vec3(515.88,915.44,260.30),vec3(0.26,-0.81,0.52),vec3(0.87,0.41,0.26),1.070,tissue);
+          creaseField+=jointAt(digit,vec3(520.15,894.67,273.85),vec3(0.21,-0.82,0.53),vec3(0.87,0.41,0.26),0.952,tissue);
+          creaseField+=jointAt(digit,vec3(507.72,930.06,225.73),vec3(0.28,-0.88,0.39),vec3(0.94,0.26,0.22),1.058,tissue);
+          creaseField+=jointAt(digit,vec3(513.79,911.03,234.11),vec3(0.20,-0.90,0.39),vec3(0.94,0.26,0.22),0.891,tissue);
+          creaseField+=jointAt(digit,vec3(515.23,896.55,240.20),vec3(0.17,-0.89,0.43),vec3(0.94,0.26,0.22),0.793,tissue);
+          // The long extensor tendons fan apart from the wrist to each
+          // knuckle. Keep the veins shallow and on the back of the hand.
+          vec3 wrist=digit-vec3(454.,997.,182.);
+          float across=dot(wrist,vec3(-.511,.5785,.6355));
+          float along=dot(wrist,vec3(.4246,-.4729,.7721));
+          float zD=dot(wrist,vec3(.745,.667,-.008));
+          float dorsal=smoothstep(.8,6.2,zD)*(1.-smoothstep(76.,103.,along))*smoothstep(11.,44.,along);
+          float fan=(across+.66+.414*tissue)*101./(57.+.445*max(.0,along));
+          float extensor=min(min(abs(fan+40.),abs(fan+20.)),min(abs(fan-2.),abs(fan-26.)));
+          float tendon=dorsal*exp(-.043*extensor*extensor);
+          float sideSin=sign(wbLocal.x);
+          float trunk=-12.+sideSin*3.7+.257*along+3.69*sin(.085*along+.96)+.63*sin(.39*along);
+          float branch=trunk-max(0.,along-46.)*.754;
+          float offshoot=trunk+max(0.,along-65.)*.483;
+          float pathD=min(abs(across-trunk),min(abs(across-branch),abs(across-offshoot)));
+          float network=dorsal*exp(-.119*pathD*pathD)*(.52+.38*tissue);
+          diffuseColor.rgb*=1.+.061*tendon;
+          diffuseColor.rgb*=mix(vec3(1.),vec3(.726,.923,.894),.691*network);
+          roughSkin-=7.16*tendon+2.43*network;
+          vec2 bedUV=bed.xy;
+          bedUV.x*=1.-.101*bedUV.y+.033*tissue;
+          float rounded=length(max(abs(bedUV)-vec2(.296,.279),.0)*vec2(1.421,1.387));
+          float edgeWidth=.063+.093*min(2.65,palmAA);
+          float bedFace=bed.z*softFade;
+          nail=(1.-smoothstep(1.-edgeWidth,1.+edgeWidth,rounded))*bedFace;
+          float cuticle=(1.-smoothstep(.04,edgeWidth+.198,abs(rounded-1.103)))*bedFace;
+          float smileEdge=bedUV.y+.198*bedUV.x*bedUV.x+.02*tissue;
+          float ivory=smoothstep(.674,.913,smileEdge);
+          float crescent=(1.-smoothstep(.114,.516,length((bedUV-vec2(.018,-.981))*vec2(.677,1.294))));
+          float nailLines=sin(54.*bedUV.x+.743*tissue)*textureFade;
+          float ridges=clamp(creaseField.y,.0,1.)*textureFade*(.54+.83*tissue);
+          float joint=clamp(creaseField.x,0.,1.);
+          float flex=clamp(creaseField.z,0.,1.);
+          capillary=handRegion*clamp(.6*joint+.91*cuticle+.18*softFade,.0,1.);
+          diffuseColor.rgb*=mix(vec3(1.),vec3(1.038,.741,.685),capillary);
+          diffuseColor.rgb*=1.-ridges*.231-.096*flex-.192*cuticle;
+          diffuseColor.rgb*=1.+handRegion*(.176*(tissue-.5)+.082*(freckle-.5)*textureFade);
+          vec3 keratin=mix(diffuseColor.rgb,vec3(.493,.216,.189),.334);
+          keratin=mix(keratin,vec3(.821,.653,.493),ivory*.53+crescent*.278);
+          diffuseColor.rgb=mix(diffuseColor.rgb,keratin*(1.+.043*nailLines),nail);
+          roughSkin+=4.71*ridges+.713*joint-.862*flex+2.76*cuticle-2.94*nail+.161*nailLines*nail;
+          damp+=.22*handRegion+.244*joint;
+       }
+       diffuseColor.rgb*=1.-.06*mask*(1.-smoothstep(.0001,.0014,abs(wbLocal.y-1.504+.0015*sin(172.*sideP.x))))*smoothstep(.018,.03,sideP.x)*(1.-smoothstep(.036,.052,sideP.x));
+      `:''}
+    `
+    code.fragmentShader=common+code.fragmentShader.replace('#include <color_fragment>','#include <color_fragment>\n'+change)
+    .replace('#include <roughnessmap_fragment>',`
+       #include <roughnessmap_fragment>
+       ${rush&&!gray?'roughnessFactor=clamp(.571+.116*withered-.221*wbWet+.049*parallelRib,.227,.756);':''}
+       ${blade&&!gray?'roughnessFactor=clamp(.488+.19*dryTip-.162*glint+.06*stria-.247*drop,.125,.776);':''}
+       ${twill&&!gray?'roughnessFactor=clamp(.913-.116*stretched-.54*thinT+.068*tuckShade,.62,.923);':''}
+       ${jacket&&!gray?'roughnessFactor=clamp(.856-.134*dye+.062*dimple+.093*selvedge,.613,.916);':''}
+       ${tuft&&!gray?'roughnessFactor=clamp(.804-.144*(swath-.5)-.127*(whorl-.5)-.228*pearlHair,.39,.917);':''}
+       ${clayTile&&!gray?'roughnessFactor=clamp(.74+.088*dither-.39*wbWet*(.42+.64*nodule)+.17*salt,.27,.918);':''}
+       ${skin&&!gray?'roughnessFactor=clamp(.564+.139*smoothstep(.271,.371,abs(wbLocal.x))-.243*damp+.051*stubble+.134*(detail-.5)+.083*(freckle-.5)+.114*hairZone-.237*nail,.311,.776);':''}
+       ${gray?'':stone?'roughnessFactor=mix(max(roughnessFactor,.56),.09+.15*outcrop,waterFilm);':wood?'roughnessFactor=clamp(.79*roughnessFactor+.05-.26*polish-.53*waterFilm,.19,.87);':bronze?'roughnessFactor=clamp(.408+.408*oxide-.197*polish+.154*fleck+.078*grainCast+.166*wbWear*scratch,.203,.851);':g?'roughnessFactor=clamp(.081+.244*dust+.143*trails-.131*drops,.04,.36);':''}
+    `).replace('#include <lights_fragment_end>',`
+       ${gray?'':`
+       vec3 Nbank=inverseTransformDirection(geometryNormal,viewMatrix);
+       vec4 indirect=bounce(wbP,Nbank);
+       // A shaded opening has much less incident energy than the full dome.
+       // The second factor damps only the interior behind the window plane.
+       float inside=${config.style==='quay'?'1.-smoothstep(-2.68,-1.14,wbP.z)':'0.'};
+       float vis=mix(.167,.991,indirect.a)*(1.-inside*.424);
+       float cavity=wbApronPass>.5?1.:localVisibility(-geometryPosition.z);
+       // Direct sky is masked by the eave. The open river and the pale walls
+       // opposite remain a large, low-angle area source beneath that eave.
+       float nearEnd=1.-smoothstep(6.18,7.85,abs(wbP.x));
+       float openBay=nearEnd*(1.-smoothstep(3.43,4.42,wbP.y))*(1.-smoothstep(1.36,2.848,wbP.z));
+       float cutout=smoothstep(-1.36,-1.08,wbP.z);
+       float doorPath=1.-smoothstep(.86,1.838,abs(abs(wbP.x)-3.151));
+       float alcove=(1.-smoothstep(1.03,2.8,abs(wbP.x)))*smoothstep(1.23,2.16,wbP.y);
+       float entrance=mix(max(doorPath,alcove)*.296+.037,1.,cutout);
+       // Projected solid angle of the opening above the opposite bank.
+       // The sky is largest at the steps. Move under the overhang and the
+       // upper hemisphere progressively vanishes, including on the rafters.
+       float overhang=nearEnd*(1.-smoothstep(3.74,4.307,wbP.y))*(1.-smoothstep(1.092,2.06,wbP.z));
+       float headroom=clamp((3.51-wbP.y)/max(.23,1.304-wbP.z),0.,3.);
+       float portal=atan(headroom)*.635;
+       float shadeCone=overhang*mix(.263,.91,wbDay);
+       float ambientFall=1.-shadeCone*(.948-.73*portal);
+       vis*=ambientFall;
+       float river=entrance*openBay*(1.-shadeCone*(.823-.517*portal));
+       float moon=.083+.917*wbDay;
+       vec3 slot=normalize(vec3(-.442,mix(-.231,.58,portal),.886));
+       float lobe=clamp((dot(Nbank,slot)+.27)/1.27,0.,1.);
+       vec3 fill=vec3(.707,.891,1.197)*(.592*river*lobe*moon);
+       float seating=${stone||wood?'bearing(wbP,Nbank)':'1.'};
+       // Variable downward weighting for sky shadow. These two approximations
+       // overlap at the foot of a solid, so combine by visibility, not addition.
+       cavity=min(cavity,mix(1.,seating,.877));
+       reflectedLight.directDiffuse*=min(mix(.67,1.,cavity),mix(.199,1.,seating));
+       reflectedLight.directSpecular*=min(mix(.74,1.,cavity),mix(.347,1.,seating));
+       ${micro?'cavity*=.096+.904*wbMicro;':''}
+       irradiance=(irradiance*vis+indirect.rgb*mix(.725,1.,wbDay)*sqrt(ambientFall)+fill)*cavity;
+       // The narrow strip of unoccluded sky at the canal is visible as
+       // a moving glint even on a polished surface deep under the roof.
+       vec3 bankRay=reflect(normalize(wbP-cameraPosition),Nbank);
+       float spread=material.roughness*material.roughness;
+       float band=smoothstep(.02,.42,bankRay.z);
+       float skyFrame=1.-smoothstep(.13+.119*spread,.197+.926*spread,abs(bankRay.y-mix(.056,.341,portal)));
+       float summer=skyFrame*river*moon*band*max(.024,1.-1.634*spread);
+       radiance+=vec3(1.26,1.478,1.711)*summer;
+       radiance*=(.108+.892*max(vis,.729*river))*mix(.142,1.,cavity);
+       ${stone?`
+        // Sky return on the stone landing. Preserve the dry diffuse base
+        // on grains which protrude through the water, and let the risers
+        // darken in thin vertical runoff. The reflected camera is above
+        // the canal and matches the dominant elevation in view. Weight falls with
+        // increasing height error on the adjacent treads.
+        float skyCone=clamp(.48+.459*Nbank.y+.23*Nbank.z,.0,1.);
+        irradiance+=vec3(.437,.578,.727)*moon*apronMask*skyCone*cavity;
+        vec3 toEye=cameraPosition-wbP;
+        vec3 nd=normalize(toEye);
+        float grazingAngle=1.-abs(nd.y);
+        float fresnel=.031+.772*pow(grazingAngle,3.95);
+        float bead=.35*trickle+.29*pitMap+.36*grit;
+        float brokenLight=mix(.641,1.093,bead);
+        float reflectance=clamp(wetMask*brokenLight*fresnel,0.,.62);
+        float opening=smoothstep(.026,.453,-nd.z);
+        float skyStrip=mix(.28,.95,opening)*(.451+.549*smoothstep(.01,.341,nd.y));
+        vec3 wetRadiance=vec3(.421,.539,.603)*moon*skyStrip;
+        if(wbApronLive>0.&&reflectance>.001){
+           vec3 trace=reflect(-nd,normalize(vec3(Nbank.x*.042,1.,Nbank.z*.042)));
+           vec3 hit=wbP+trace*clamp((wbP.z+1.143)/max(.211,-trace.z),.82,7.);
+           vec4 proj=wbApronMatrix*vec4(hit,1.);
+           vec2 uv=proj.xy/max(proj.w,.001);
+           float clear=smoothstep(.005,.095,min(min(uv.x,uv.y),min(1.-uv.x,1.-uv.y)));
+           vec2 k=vec2(.00171,.00291)*(1.+2.1*(1.-runoffPool)+.86*pitMap);
+           uv=clamp(uv+vec2(grit-.49,fine-.51)*k,.0,1.);
+           vec3 light=textureLod(wbApron,uv,0.).rgb*.38;
+           light+=.155*(textureLod(wbApron,uv+k,0.).rgb+textureLod(wbApron,uv-k,0.).rgb+
+                        textureLod(wbApron,uv+vec2(k.x,-k.y),0.).rgb+textureLod(wbApron,uv+vec2(-k.x,k.y),0.).rgb);
+           float aligned=.911*wbApronLive*clear*(1.-smoothstep(.024,.457,abs(treadHeight-wbApronLevel)))*smoothstep(.001,.03,reflectance);
+           wetRadiance=mix(wetRadiance,min(vec3(2.83),light)*1.047,aligned);
+        }
+        radiance*=1.-.426*wetMask;
+       `:''}
+       #ifdef USE_CLEARCOAT
+         clearcoatRadiance*=(.117+.883*vis)*mix(.16,1.,cavity);
+       #endif
+
+       ${stone||wood?`
+         float contactShade=1.;
+         for(int m=0;m<2;m++){
+            vec3 P=m==0?wbFootL:wbFootR;
+            vec3 B=wbToes[m]-P;
+            float s=clamp(dot(wbP-P,B)/max(.0001,dot(B,B)),0.,1.);
+            vec3 off=wbP-P-s*B;
+            float falloff=length(off.xz),height=abs(off.y);
+            float rim=.041+.008*s+.005*cos(6.283*s);
+            float tight=(1.-smoothstep(rim-.006,rim+.023+height*1.1,falloff))*(1.-smoothstep(.002,.039,height));
+            float penumbra=(1.-smoothstep(.042,.157,falloff))*(1.-smoothstep(.005,.126,height));
+            contactShade*=1.-.58*tight-.296*penumbra;
+         }
+         reflectedLight.directDiffuse*=.278+.722*contactShade;
+         reflectedLight.directSpecular*=.24+.76*contactShade;
+         radiance*=contactShade;
+         vec3 cap=wbP-wbLamp+vec3(0.,.186,0.);
+         float baseR=length(cap.xz),gap=abs(cap.y);
+         float seal=(1.-smoothstep(.078,.092,baseR))*(1.-smoothstep(.00082,.022,gap));
+         float nearFoot=(1.-smoothstep(.077,.149,baseR))*(1.-smoothstep(.0015,.071,gap));
+         float coverage=max(seal*.954,nearFoot*.718);
+         reflectedLight.directDiffuse*=1.-coverage;
+         reflectedLight.directSpecular*=1.-coverage;
+         contactShade*=1.-coverage;
+         radiance*=1.-coverage;
+         irradiance*=contactShade;
+       `:''}
+       ${twill?`
+         float proximity=1.;
+         for(int k=0;k<12;k++){
+            bool palm=(k==0||k==6);
+            float r=length(wbP-wbPads[k]);
+            float shade=palm?(.38+.62*smoothstep(.016,.09,r)):(.19+.81*smoothstep(.008,.041,r));
+            proximity=min(proximity,shade);
+         }
+         irradiance=(irradiance+vec3(.134,.161,.191)*(.31+.69*wbDay)*cavity)*proximity;
+         radiance*=proximity;
+         reflectedLight.directDiffuse*=mix(.36,1.,proximity);
+         reflectedLight.directSpecular*=mix(.28,1.,proximity);
+       `:''}
+       ${name==='silk'?'irradiance+=vec3(.22,.277,.323)*(.35+wbDay)*cavity*ambientFall;':''}
+       ${earth?'irradiance+=vec3(.186,.162,.134)*(.247+.77*wbDay)*cavity;':''}
+       ${blade?`
+        // Broad sky from the open side of the arcade and a muted warm
+        // transmission lobe across the tips. Midribs stay more opaque.
+        float forwardLeaf=smoothstep(-.171,.914,dot(normalize(cameraPosition-wbP),vec3(-.33,-.537,-.762)));
+        float thinLeaf=(1.-.47*stem)*herb;
+        float skyLeaf=smoothstep(-.69,.79,dot(Nbank,vec3(-.28,.824,.491)));
+        irradiance+=vec3(.667,.738,.452)*(.176+.824*wbDay)*(.34+.592*skyLeaf+.141*selector+.563*thinLeaf*forwardLeaf)*cavity*(.379+.621*lamshelter);
+        radiance+=vec3(.176,.238,.286)*(.187+.813*wbDay)*(.094+.813*skyLeaf)*cavity*(.282+.718*lamshelter);
+       `:leaf?`
+        float through=pow(max(0.,dot(normalize(wbP-cameraPosition),wbKey)),3.2);
+        ${rush?`
+          float pulp=1.-.631*stem-.157*distanceToEdge;
+          irradiance+=vec3(.435,.519,.231)*wbDay*(.156+.813*through)*pulp*smoothstep(.035,.411,wbTea.y);
+        `:''}
+        float crown=smoothstep(.988,3.835,wbP.y);
+        float skylobe=.38+.62*smoothstep(-.589,.673,Nbank.y);
+        float edgeLight=(1.-.71*stem)*(.64+.36*distanceToEdge)*through;
+        irradiance+=wbDay*vec3(.878,.937,.492)*(.073+.27*skylobe+.885*edgeLight)*(.33+.67*crown)*cavity;
+        radiance+=vec3(.092,.137,.176)*(.12+.88*wbDay)*skylobe*crown*cavity;
+       `:''}
+       `}
+       ${iris&&!gray?`irradiance+=vec3(.745,.792,.843)*(.37+.63*wbDay);`:''}
+       ${skin&&!gray?`irradiance+=vec3(.107,.091,.087)*(.51+wbDay)*cavity;`:''}
+       #include <lights_fragment_end>
+    `).replace('#include <normal_fragment_maps>',`
+     #include <normal_fragment_maps>
+     ${(bronze||g)&&!gray?`
+       vec3 mx=dFdx(-vViewPosition),my=dFdy(-vViewPosition);
+       vec3 ma=cross(my,normal),mb=cross(normal,mx);
+       float invM=sign(dot(mx,ma))/max(.00000001,abs(dot(mx,ma)));
+       vec2 bumpDelta=${bronze?'vec2(dot(dFdx(wbLocal),metalSlope),dot(dFdy(wbLocal),metalSlope))':'vec2(dFdx(lens),dFdy(lens))'};
+       ${peened?'bumpDelta+=vec2(dFdx(metalWear),dFdy(metalWear));':''}
+       normal=normalize(normal-invM*(ma*bumpDelta.x+mb*bumpDelta.y));
+     `:''}
+     ${iris&&!gray?`
+       vec3 eyeX=dFdx(-vViewPosition),eyeY=dFdy(-vViewPosition);
+       vec3 lensA=cross(eyeY,normal),lensB=cross(normal,eyeX);
+       float lensMetric=sign(dot(eyeX,lensA))/max(.00000001,abs(dot(eyeX,lensA)));
+       float nearLens=1.-smoothstep(.331,.787,length(fwidth(globe)));
+       normal=normalize(normal-lensMetric*(lensA*dFdx(lensHeight)+lensB*dFdy(lensHeight))*nearLens);
+     `:''}
+     ${skin&&!gray?`
+       vec3 tsx=dFdx(-vViewPosition),tsy=dFdy(-vViewPosition);
+       vec3 na=cross(tsy,normal),nb=cross(normal,tsx);
+       float metric=max(.00000000063,abs(dot(tsx,na)));
+       vec3 pGrad=.000052*(na*dFdx(roughSkin)+nb*dFdy(roughSkin))/metric;
+       normal=normalize(normal+pGrad);
+     `:''}
+     ${!gray&&(bark||clayTile)?`
+       vec3 artX=dFdx(-vViewPosition),artY=dFdy(-vViewPosition);
+       vec3 gradA=cross(artY,normal),gradB=cross(normal,artX);
+       float sc=sign(dot(artX,gradA))/max(.00000001,abs(dot(artX,gradA)));
+       float h=${bark?'.00378*relief':'.000754*grit'};
+       normal=normalize(normal-sc*(gradA*dFdx(h)+gradB*dFdy(h)));
+     `:''}
+     ${ceramic&&!gray?`
+       vec3 dxp=dFdx(-vViewPosition),dyp=dFdy(-vViewPosition);
+       vec3 ca=cross(dyp,normal),cb=cross(normal,dxp);
+       float amp=${clay?'.000132':'.000051'}*sign(dot(dxp,ca))/max(.00000001,abs(dot(dxp,ca)));
+       float throwing=grain+.126*pigment;
+       normal=normalize(normal-amp*(ca*dFdx(throwing)+cb*dFdy(throwing)));
+     `:''}
+     ${tea&&!gray?`
+       float capillary=cos(edgeLength*22.-wbTime*1.72);
+       float tension=sin(edgeLength*51.+wbTime*.864);
+       normal=normalize(normal+mat3(viewMatrix)*vec3(teaUV.x*.0013,0.,teaUV.y*.0017)*(capillary+tension));
+     `:''}
+     ${flax&&!gray?`
+       vec3 ax=dFdx(-vViewPosition),ay=dFdy(-vViewPosition);
+       vec3 a=cross(ay,normal),b=cross(normal,ax);
+       float k=.000114*sign(dot(ax,a))/max(.00000001,abs(dot(ax,a)));
+       normal=normalize(normal-k*(a*dFdx(flaxHeight)+b*dFdy(flaxHeight)));
+     `:''}
+     ${jacket&&!gray?`
+       vec3 ddx=dFdx(-vViewPosition),ddy=dFdy(-vViewPosition);
+       // A shaded vertex normal can end up almost parallel to the
+       // triangle under a bent shoulder. Measure the surface metric
+       // on the deformed triangle, then transfer the slope to the yarn.
+       vec3 areaVec=cross(ddx,ddy);
+       float areaSize=max(1.e-11,length(areaVec));
+       vec3 triAxis=areaVec/areaSize;
+       vec3 pa=cross(ddy,triAxis),pb=cross(triAxis,ddx);
+       float facingPanel=dot(triAxis,normal);
+       normal=normalize(mix(normal,triAxis,.67*(1.-smoothstep(-.22,.32,facingPanel))));
+       float fibreHeight=fold*.00312+.000238*(dye+.47*warp)-.00092*selvedge+.00027*capStitch;
+       vec3 gainJ=(pa*dFdx(fibreHeight)+pb*dFdy(fibreHeight))/areaSize;
+       gainJ-=normal*dot(normal,gainJ);
+       normal=normalize(normal-gainJ*inversesqrt(1.+2.06*dot(gainJ,gainJ)));
+     `:''}
+     ${(blade||earth)&&!gray?`
+       float tissue=${blade?'veinHeight':'barkHeight'};
+       vec3 lx=dFdx(-vViewPosition),ly=dFdy(-vViewPosition);
+       vec3 l1=cross(ly,normal),l2=cross(normal,lx);
+       float factor=sign(dot(lx,l1))/max(.00000001,abs(dot(lx,l1)));
+       normal=normalize(normal-factor*(l1*dFdx(tissue)+l2*dFdy(tissue)));
+     `:''}
+     ${twill&&!gray?`
+       vec3 tx=dFdx(-vViewPosition),ty=dFdy(-vViewPosition);
+       vec3 t1=cross(ty,normal),t2=cross(normal,tx);
+       float invT=sign(dot(tx,t1))/max(.00000001,abs(dot(tx,t1)));
+       normal=normalize(normal-invT*(t1*dFdx(clothHeight)+t2*dFdy(clothHeight)));
+     `:''}
+     ${tuft&&!gray?`
+       vec3 tb=dFdx(-vViewPosition),tc=dFdy(-vViewPosition);
+       vec3 ta=cross(tc,normal),td=cross(normal,tb);
+       float pitchHair=sign(dot(ta,tb))/max(.00000001,abs(dot(ta,tb)));
+       normal=normalize(normal-pitchHair*(ta*dFdx(strandLift)+td*dFdy(strandLift)));
+     `:''}
+     ${fiber&&!gray?`
+       vec3 du=dFdx(-vViewPosition),dv=dFdy(-vViewPosition);
+       vec3 areaWeave=cross(du,dv);
+       float sizeWeave=max(.00000000001,length(areaWeave));
+       vec3 axisWeave=areaWeave/sizeWeave;
+       vec3 cu=cross(dv,axisWeave),cv=cross(axisWeave,du);
+       vec3 dyer=(cu*dFdx(threadHeight)+cv*dFdy(threadHeight))/sizeWeave;
+       dyer-=normal*dot(normal,dyer);
+       normal=normalize(normal-dyer*inversesqrt(1.+9.13*dot(dyer,dyer)));
+     `:''}
+    `).replace('#include <opaque_fragment>',`
+     ${stone&&!gray?'outgoingLight=mix(outgoingLight,wetRadiance*(.37+.63*cavity),reflectance);':''}
+      ${skin&&!gray?`
+        float grazing=pow(1.-max(0.,dot(normal,normalize(vViewPosition))),2.);
+        outgoingLight+=vec3(.035,.012,.006)*grazing*(.22+wbDay)*cavity;
+        vec3 toLamp=normalize(wbLamp-wbP);
+        vec3 wNormal=inverseTransformDirection(normal,viewMatrix);
+        float lampPower=clamp(1.-length(wbLamp-wbP)*.721,.0,1.);
+        float rim=smoothstep(-.94,.23,dot(wNormal,toLamp))*(1.-smoothstep(-.21,.52,dot(wNormal,toLamp)));
+        float softEdge=.093+.183*smoothstep(.049,.071,abs(wbLocal.x))*mask;
+        outgoingLight+=diffuseColor.rgb*vec3(1.,.468,.359)*rim*softEdge*lampPower*grazing;
+        // The cylinder of the collar should darken the base of the neck.
+        outgoingLight*=1.-.593*hollow;
+        float slitSky=smoothstep(.0,.44,dot(wNormal,vec3(-.284,.792,.532)));
+        float highlight=pow(max(0.,dot(normal,normalize(vViewPosition))),6.);
+        float spillAngle=clamp(.5+.5*dot(wNormal,vec3(-.459,.367,.806)),0.,1.);
+        float flushScatter=clamp(cartilage*.874+rose*.211+.19*mask,0.,1.);
+        outgoingLight+=diffuseColor.rgb*vec3(.093,.021,.013)*flushScatter*spillAngle*cavity*wbDay;
+        outgoingLight+=vec3(.095,.026,.011)*cartilage*grazing*(.13+wbDay*.651);
+        outgoingLight+=vec3(.117,.039,.018)*grazing*capillary*(.534+wbDay);
+        outgoingLight+=vec3(.978,.916,.792)*nail*(.004+.028*wbDay)*slitSky*(.189+.811*highlight);
+        outgoingLight+=diffuseColor.rgb*(.03+.057*wbDay)*vec3(.968,.743,.659)*lowerLid*spillAngle;
+        outgoingLight+=.011*vec3(1.,.514,.414)*rimLobe*(.71+.29*wbDay);
+        float silhouette=.115*mask*pow(grazing,.66)*nearFace;
+        outgoingLight+=diffuseColor.rgb*vec3(1.,.451,.221)*silhouette*(.054+wbDay);
+        outgoingLight*=1.-.127*clamp(cheekCrease+ageMark,0.,1.)*nearFace;
+        outgoingLight+=vec3(.887,.933,1.)*(.17+.83*wbDay)*slitSky*(.12+.88*highlight)*(.072*waterRim+.009*bridge+.013*redLine*lips)*cavity;
+        // Water and the opposite bank fill the open side of the jaw.
+        // Specular follows the broad opening and falls off at the brow.
+        float skyFacing=clamp(dot(wNormal,normalize(vec3(-.493,.311,.84))),0.,1.);
+        float facePlane=rail*(1.-.36*socket-.46*lips);
+        outgoingLight+=diffuseColor.rgb*vec3(.27,.341,.409)*facePlane*cavity*pow(skyFacing,2.1)*river*wbDay;
+        outgoingLight*=1.-.087*facePlane*(1.-skyFacing);
+        float collar=smoothstep(1.34,1.384,wbLocal.y)*(1.-smoothstep(1.387,1.422,wbLocal.y));
+        outgoingLight*=1.-.583*collar*(1.-smoothstep(.066,.104,abs(wbLocal.x)));
+      `:''}
+      ${blade&&!gray?`
+        float rake=pow(1.-abs(dot(normal,normalize(vViewPosition))),3.);
+        outgoingLight+=diffuseColor.rgb*vec3(.436,.662,.204)*rake*(.262+.738*wbDay)*thinLeaf*cavity*(.439+.561*lamshelter);
+        outgoingLight+=vec3(.296,.302,.253)*drop*(.231+.769*skyLeaf)*(.184+.816*wbDay)*(.076+.846*lampinLight+.143*lamoval);
+     `:''}
+     ${fiber&&!gray?'outgoingLight+=diffuseColor.rgb*(.108+.224*wbDay)*pow(1.-abs(dot(normal,normalize(vViewPosition))),2.);':''}
+      ${tuft&&!gray?`
+        float rollShine=.126+.187*whorl+.427*pearlHair+.117*wisp;
+        outgoingLight=max(vec3(.00031),outgoingLight-(1.-rollShine)*totalSpecular);
+        vec3 napDir=normalize(vec3(.386*bend,.69,-.478)+.184*vec3(curl,fleecy,-curl));
+        vec3 fibreWorld=inverseTransformDirection(normal,viewMatrix);
+        vec3 facing=normalize(cameraPosition-wbP);
+        vec3 skyHalf=normalize(facing+vec3(.034,.787,.616));
+        float tangentLobe=exp(-16.*pow(abs(dot(napDir,skyHalf)),2.));
+        float specLobe=pow(max(0.,dot(fibreWorld,skyHalf)),7.);
+        float edgeLight=smoothstep(.02,.84,dot(fibreWorld,vec3(.034,.787,.616)));
+        // Follow the actual deformation, including the nod over the cup.
+        // The cross-product of the surface normal and the scalar gradient
+        // runs down each lock. Limit grazing responses on thin cards.
+        vec2 den=vec2(dFdy(roll),-dFdx(roll));
+        vec2 gden=vec2(dFdy(meridian),-dFdx(meridian));
+        vec3 aHair=dFdx(wbP),bHair=dFdy(wbP);
+        vec3 groomA=normalize(aHair*den.x+bHair*den.y+napDir*1.e-10);
+        vec3 groomB=normalize(aHair*gden.x+bHair*gden.y+napDir*1.e-10);
+        vec3 sideHalf=normalize(facing+normalize(vec3(-.667,.63,-.23)));
+        float anis=mix(abs(dot(groomA,sideHalf)),abs(dot(groomB,sideHalf)),fall);
+        float spark=exp(-16.*pow(abs(anis-.144),2.));
+        float twine=mix(abs(dot(groomA,skyHalf)),abs(dot(groomB,skyHalf)),fall);
+        float secondary=exp(-19.*pow(abs(twine-.075),2.));
+        float combSun=clamp(.104+.873*dot(fibreWorld,vec3(-.667,.63,-.23)),.0,1.);
+        float combView=pow(1.-clamp(abs(dot(fibreWorld,facing)),.0,1.),2.);
+        float coreFibre=(.557*combed+.18*whorl+.249*fleecy);
+        float scatter=clamp(.41+.72*coreFibre+.38*wisp+.68*pearlHair,.28,1.991);
+        vec3 glint=.00676*vec3(.933,.968,1.)*combSun*(.302+.231*combView+.639*spark);
+        glint+=vec3(.0172,.0166,.0157)*(.437+.633*fleecy)*edgeLight*(.192+.39*tangentLobe+.521*specLobe+.487*secondary);
+        float crownLight=smoothstep(1.424,1.539,wbLocal.y);
+        float wrap=(.51+.296*fall)*(.142+.858*wbDay)*cavity*crownLight;
+        glint+=vec3(.00503,.00476,.00468)*(.314+.685*fall+.81*combView)*(.746+.476*coreFibre);
+        outgoingLight+=glint*wrap*scatter;
+      `:''}
+      ${iris&&!gray?`
+        // Reflection of the riverside opening under the eaves. The second
+        // lobe follows the lantern in 3D and disappears as its light falls off.
+        vec3 N=normalize(normal);
+        vec3 skyRay=inverseTransformDirection(reflect(-normalize(vViewPosition),N),viewMatrix);
+        float dx=clamp(length(fwidth(skyRay))*.456,.012,.57);
+        float lip=smoothstep(.49,.82,skyRay.z);
+        float awning=(1.-smoothstep(.057,.101+dx,abs(skyRay.y-.066)))*lip;
+        float post1=smoothstep(.023,.069+dx,abs(skyRay.x-.311));
+        float post2=smoothstep(.041,.088+dx,abs(skyRay.x+.489));
+        vec3 paper=wbLamp-wbP;
+        float ring=length(skyRay-normalize(paper));
+        float angular=clamp(.082/max(.12,length(paper)),.03,.2);
+        float hot=1.-smoothstep(angular*.511,angular+dx,ring);
+        float pearl=1.-smoothstep(.021,.088+dx,length(skyRay-normalize(vec3(-.304,.113,.956))));
+        float glint=1.-smoothstep(.019,.076+dx,length(skyRay-normalize(vec3(.442,-.185,.872))));
+        float resolvedEye=.082/max(.082,dx);
+        float frame=.147+.853*wbDay;
+        float diffuseSlot=(1.-smoothstep(.07,.33+dx,abs(skyRay.y+.031)))*lip;
+        vec3 catchLight=vec3(.093,.106,.121)*(awning*.624+.229*diffuseSlot)*post1*post2*frame;
+        catchLight+=(vec3(.807,.93,1.13)*pearl+vec3(.473,.52,.558)*glint)*resolvedEye*frame;
+        catchLight+=vec3(1.,.53,.236)*hot*min(.67,1.18*resolvedEye)*(.53+.47*wbWarm)*min(1.,1.36*angular/.093);
+        vec3 softbox=inverseTransformDirection(normal,viewMatrix);
+        float rimEye=pow(1.-clamp(dot(normal,normalize(vViewPosition)),0.,1.),3.);
+        catchLight+=vec3(.021,.028,.031)*(.191+.809*wbDay)*smoothstep(.04,.811,softbox.y+.12)*(.23+.77*irisMask);
+        // Low-angle returns from the wet quay and the silk of the handheld
+        // shade. The reflection travels across the cornea as the head tips.
+        vec3 spillRay=normalize(vec3(.325,-.489,.813));
+        float littoral=length((skyRay-spillRay)*vec3(.62,1.25,.79));
+        float quayFill=1.-smoothstep(.016,.222+dx,littoral);
+        float riverFlash=1.-smoothstep(.019,.123+dx,length(skyRay-normalize(vec3(-.252,-.447,.882))));
+        float lowerRim=1.-smoothstep(.009,.147+dx,abs(skyRay.y+.532));
+        vec3 waterLight=mix(vec3(.132,.084,.039),vec3(.146,.192,.196),wbDay);
+        catchLight+=waterLight*lip*(.181*lowerRim+.473*quayFill+.587*riverFlash)*resolvedEye;
+        float pearlSoft=(1.-smoothstep(angular*.56,angular*1.93+dx,ring))*.104;
+        catchLight+=pearlSoft*vec3(.977,.483,.199)*resolvedEye;
+        outgoingLight+=diffuseColor.rgb*vec3(.064,.061,.057)*(.447+.553*wbDay);
+        // Narrow highlights through the lid opening. Attenuate broad
+        // rectangular returns on the sclera and the sides of the cornea.
+        float visibleDome=1.-smoothstep(.49,1.38,rho);
+        float arcLight=(.228+.772*lidSpace)*(.337+.663*upperShadow);
+        float glisten=(.19+.81*visibleDome)*arcLight;
+        float smear=.437+.563*smoothstep(-1.4,2.46,shadeMargin);
+        float tear=(.28+.72*wbDay)*moisture*(.17+.83*glint)*smear;
+        outgoingLight*=mix(vec3(.686,.503,.428),vec3(1.),arcLight);
+        outgoingLight+=vec3(.107,.101,.091)*tear;
+        outgoingLight=min(vec3(1.38),outgoingLight+catchLight*glisten+rimEye*.012*frame);
+      `:''}
+      ${!gray&&(skin||twill)?`
+        // The lower rim sees the dark seat fabric instead of the sky.
+        // Use the same narrow penumbra on both contacting surfaces.
+        if(abs(wbP.y-wbLap[0].y)<.09){
+          float occ=0.;
+          for(int i=0;i<10;i++){
+            vec4 site=wbLap[i];
+            vec3 d=wbP-site.xyz;
+            float extent=length(d*vec3(1.,1.32,1.));
+            occ=max(occ,site.w*(1.-smoothstep(.0013,.0161,extent)));
+          }
+          outgoingLight*=1.-${skin?'.83':'.57'}*occ;
+        }
+      `:''}
+      ${gray?'outgoingLight-=totalEmissiveRadiance;':''}
+      #include <opaque_fragment>
+    `)
+    if(fine){
+      code.uniforms.wbExtent={value:hairViewport}
+      code.vertexShader='uniform vec4 wbExtent;\nattribute vec4 _wbHalf;\n'+code.vertexShader
+      code.fragmentShader=code.fragmentShader.replace('#include <alphatest_fragment>',`
+        // Integrate the nominal strip over the projected pixel footprint.
+        float w=max(.0001,length(vec2(dFdx(wbTea.x),dFdy(wbTea.x))));
+        float area=min(1.,wbTea.x+.5*w)-max(-1.,wbTea.x-.5*w);
+        diffuseColor.a*=clamp(area/w,.0,1.);
+        #include <alphatest_fragment>
+      `)
+    }
+    if(wall&&!gray){
+      // Distinct offsets for separated plaster fields. All PBR maps
+      // share charts. Translating, not mirroring, preserves tangent sign.
+      const routes=['map_fragment','normal_fragment_maps','aomap_fragment','roughnessmap_fragment','metalnessmap_fragment'] as const
+      for(const chunk of routes){
+         const source=T.ShaderChunk[chunk]
+         const patch=source.replace(/texture2D\( (map|normalMap|roughnessMap|metalnessMap|aoMap), (v\w+Uv) \)/g,'limeSample($1,$2,wbP)')
+         code.fragmentShader=code.fragmentShader.replace('#include <'+chunk+'>',patch)
+      }
+      code.fragmentShader=`
+         vec4 limeSample(highp sampler2D tex,vec2 texCoord,vec3 p){
+            vec2 coord=p.xy+vec2(.746,.224)*p.z;
+            float drift=sin(.926*coord.y+.283)+.27*sin(5.12*coord.x+1.692*coord.y);
+            float bar=sin(1.146*coord.x+1.42*drift);
+            float u=smoothstep(-.47,.67,bar);
+            float v=smoothstep(-.66,.72,cos(1.84*coord.y+.94*drift));
+            vec4 a=texture2D(tex,texCoord);
+            vec4 b=texture2D(tex,texCoord*1.272+vec2(.421,.649));
+            vec4 c=texture2D(tex,texCoord*.877+vec2(-.042,.294));
+            return mix(mix(a,b,.74*u),c,.72*v);
+         }
+      `+code.fragmentShader
+    }
+   }
+  })
+ }
+ return {install,uniforms,update,flight,dispose(){csm?.remove();csm?.dispose();field.dispose()}}
+}
+

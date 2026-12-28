@@ -1,0 +1,169 @@
+{
+  "schema": 2,
+  "slug": "lunar-relay",
+  "seed": 1438,
+  "unit": "metre",
+  "up": "Y",
+  "forward": "+Z",
+  "quality": "high",
+  "clock": {
+    "startHour": 19.166666666666668,
+    "secondsPerDay": 86400,
+    "multiplier": 120,
+    "hz": 60,
+    "lock": true
+  },
+  "output": {
+    "seconds": 4,
+    "fps": 30,
+    "width": 1920,
+    "height": 1080
+  },
+  "resourceBudget": {
+    "residentMiB": 3900,
+    "packageMiB": 90,
+    "drawCalls": 450,
+    "triangles": 1800000
+  },
+  "movement": {
+    "speed": 1.9,
+    "eye": 1.59,
+    "bounds": [
+      -9,
+      9,
+      -3,
+      12
+    ]
+  },
+  "title": "弦月台",
+  "subtitle": "一盏转灯的测量台",
+  "tag": "LUNAR   /   01",
+  "style": "relay",
+  "geometry": {
+    "width": 1
+  },
+  "palette": {
+    "wood": "#623532",
+    "ivory": "#ece7d6",
+    "brass": "#c09451",
+    "blue": "#295460"
+  },
+  "light": {
+    "sky": "#d2e3ee",
+    "fill": "#83888b",
+    "sun": "#ffe7be",
+    "power": 2.45,
+    "ambient": 1.75,
+    "exposure": 1.12,
+    "position": [
+      4,
+      7,
+      3
+    ],
+    "fog": "#e9e9e9",
+    "density": 0
+  },
+  "weather": {
+    "wet": 0,
+    "wind": 0.1,
+    "drizzle": 0
+  },
+  "cameras": {
+    "hero": [
+      [
+        2.55,
+        1.65,
+        3.47
+      ],
+      [
+        0,
+        0.61,
+        0
+      ],
+      36
+    ],
+    "wide": [
+      [
+        -2.57,
+        1.91,
+        3.85
+      ],
+      [
+        0,
+        0.58,
+        0
+      ],
+      35
+    ],
+    "eye": [
+      [
+        0.67,
+        1.07,
+        1.68
+      ],
+      [
+        0.12,
+        0.77,
+        0
+      ],
+      38
+    ],
+    "backlight": [
+      [
+        1.51,
+        1.31,
+        -2.6
+      ],
+      [
+        0,
+        0.69,
+        0
+      ],
+      41
+    ],
+    "motion": [
+      [
+        0.03,
+        1.15,
+        2.88
+      ],
+      [
+        0,
+        0.62,
+        0
+      ],
+      43
+    ],
+    "cards": [
+      [
+        1.08,
+        0.64,
+        1.63
+      ],
+      [
+        0.55,
+        0.26,
+        0.16
+      ],
+      37
+    ]
+  },
+  "tour": [
+    [
+      "wide",
+      0
+    ],
+    [
+      "motion",
+      0.45
+    ],
+    [
+      "hero",
+      1
+    ]
+  ],
+  "interaction": [
+    "合窗",
+    "开窗"
+  ]
+}

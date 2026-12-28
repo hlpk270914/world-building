@@ -1,0 +1,193 @@
+import * as T from 'three'
+import {eachMesh} from './core'
+import type {Context} from './core'
+// Pass editable sources, not a screenshot, to the offline reference renderer.
+// Matrices, authored art (only pre-lighting textures) and the seed-grown meshes.
+export function synchronize(ctx:Context){
+ const {world,scene,cam,renderer}=ctx
+ scene.updateMatrixWorld(true)
+ const moving:any={},lights:any[]=[],paint:any={},meshes:any[]=[],pilot:any={}
+ const b64=(a:Uint8Array)=>{
+    if((a as any).toBase64)return (a as any).toBase64()
+    let s=''
+    for(let i=0;i<a.length;i+=4096)s+=String.fromCharCode(...a.subarray(i,i+4096))
+    return btoa(s)
+ }
+ function encode(a:ArrayBufferView){
+    return b64(new Uint8Array(a.buffer,a.byteOffset,a.byteLength))
+ }
+ const paints:any=[],paintID=new Map()
+ const getArt=(tex:T.Texture)=>{
+    if(paintID.has(tex.uuid))return paintID.get(tex.uuid)
+    let result:any
+    const im=tex.image as any
+    if(im instanceof HTMLCanvasElement)result={png:im.toDataURL('image/png').split(',')[1],flipY:tex.flipY}
+    else if(im.data instanceof Uint8Array)result={bytes:encode(im.data),width:im.width,height:im.height,flipY:tex.flipY}
+    if(!result)return
+    paintID.set(tex.uuid,paints.length)
+    return paints.push(result)-1
+ }
+ world.traverse(o=>{if(o.userData.dynamic&&o.userData.worldID)moving[o.userData.worldID]=o.matrixWorld.elements})
+ scene.traverse(o=>{
+    if(o instanceof T.PointLight)lights.push({kind:'POINT',color:o.color.toArray(),intensity:o.intensity,position:o.getWorldPosition(new T.Vector3()).toArray()})
+    if(o instanceof T.DirectionalLight)lights.push({kind:'SUN',color:o.color.toArray(),intensity:o.intensity,position:o.position.clone().sub(o.target.position).normalize().toArray()})
+ })
+ eachMesh(scene,o=>{
+    const m=o.material,name=o.name==='Rush hat'?o.name:m.name
+    if(m.map&&(m.map.image instanceof HTMLCanvasElement||name==='canopy')){
+       for(const id of o.userData.worldIDs||[o.userData.worldID])if(id)paint[id]={map:getArt(m.map),normal:name==='canopy'&&m.normalMap?getArt(m.normalMap):null,emission:m.emissiveIntensity,color:m.color.toArray(),shade:m.emissive.toArray(),name}
+    }
+    if(!['Bark','Willow foliage','Stone fern','Lake leaves','Rush hat','Hat welt'].includes(name))return
+    const g=o.geometry,pos=g.getAttribute('position'),index=g.index
+    meshes.push({name,transform:o.matrixWorld.elements,position:encode(pos.array),index:index?encode(new Uint32Array(index.array)):null,
+      colors:g.getAttribute('color')?encode(g.getAttribute('color').array):null,defaultColor:m.color.toArray()})
+ })
+ const background:any[]=[]
+ for(const person of scene.children){
+    if(person.name!=='Pilot'&&!person.name.startsWith('Visitor '))continue
+    if(person.visible)record(person)
+ }
+ const rower=scene.getObjectByName('Pilot')
+ if(rower)record(rower)
+ function record(person:T.Object3D){
+   const inverse=person.matrixWorld.clone().invert()
+   const data:any={name:person.name,pose:{},weights:{},root:person.matrixWorld.elements}
+   eachMesh(person,o=>{
+     if(!(o instanceof T.SkinnedMesh))return
+     if(['Storm blue ramie','Boat jacket'].includes(o.material.name))data.coat=o.material.color.toArray()
+     if(o.morphTargetInfluences&&o.morphTargetDictionary){
+       for(const [key,index] of Object.entries(o.morphTargetDictionary))data.weights[key]=o.morphTargetInfluences[index]
+     }
+     for(const [i,bone]of o.skeleton.bones.entries()){
+       if(data.pose[bone.name])continue
+       data.pose[bone.name]=inverse.clone().multiply(bone.matrixWorld).multiply(o.skeleton.boneInverses[i]).multiply(o.bindMatrix).elements
+     }
+   })
+   if(person.name==='Pilot')Object.assign(pilot,data.pose)
+   background.push(data)
+ }
+ const hemi={sky:ctx.hemi.color.toArray(),ground:ctx.hemi.groundColor.toArray(),strength:ctx.hemi.intensity}
+ return {hemi,moving,lights,paint,paints,meshes,pilot,background,exposure:renderer.toneMappingExposure,environment:scene.environmentIntensity,gray:ctx.gray,cam:[cam.position.toArray(),cam.getWorldDirection(new T.Vector3()).add(cam.position).toArray(),cam.fov]}
+}
+
+// Diagnostic geometry pass only. The colour render, adjustable lights and
+// screen-space effects stay untouched. Preserve posed transforms including
+// skin, morphs and instance matrices. R = subject ID, G/B = radial mm.
+// Opaque depth writers only. No material-specific displacement, refraction,
+// alpha sheets, reflection, blur or MSAA. Pixels are indicative geometry
+// coverage, not image segmentation or a perceptual score.
+type Target={id:string,actor?:boolean,root?:string,materials?:string[]}
+export function sight(ctx:Context,targets:Target[]){
+ const {scene,renderer,cam}=ctx
+ if(!targets.length||targets.length>254||new Set(targets.map(t=>t.id)).size!==targets.length)throw Error('invalid subject list')
+ const size=renderer.getDrawingBufferSize(new T.Vector2()),w=size.x,h=size.y
+ const out=new T.WebGLRenderTarget(w,h,{minFilter:T.NearestFilter,magFilter:T.NearestFilter,samples:0})
+ const idScene=new T.Scene(),shaders=new Map<string,T.ShaderMaterial>()
+ idScene.background=new T.Color(0)
+ const shader=(i:number,side:T.Side)=>{
+   const k=i+'-'+side
+   let m=shaders.get(k)
+   if(!m){
+     m=new T.ShaderMaterial({side,toneMapped:false,
+       uniforms:{subject:{value:i/255}},
+       vertexShader:`
+         #include <common>
+         #include <morphtarget_pars_vertex>
+         #include <skinning_pars_vertex>
+         varying vec3 diagnosticPosition;
+         void main(){
+           #include <morphinstance_vertex>
+           #include <morphcolor_vertex>
+           #include <skinbase_vertex>
+           #include <begin_vertex>
+           #include <morphtarget_vertex>
+           #include <skinning_vertex>
+           #include <project_vertex>
+           diagnosticPosition=mvPosition.xyz;
+         }`,
+       fragmentShader:`
+         uniform float subject;
+         varying vec3 diagnosticPosition;
+         void main(){
+           float z=min(65535.0,floor(length(diagnosticPosition)*1000.0+.5));
+           gl_FragColor=vec4(subject,floor(z/256.0)/255.0,mod(z,256.0)/255.0,1.);
+         }`})
+     shaders.set(k,m)
+   }
+   return m
+ }
+ const candidates=targets.map(()=>[] as T.Mesh[])
+ const results=targets.map(t=>({...t,meshes:0,pixels:0,x0:w,x1:-1,y0:h,y1:-1,nearest:65535}))
+ const old=renderer.getRenderTarget(),data=new Uint8Array(w*h*4)
+ try{
+   scene.updateMatrixWorld(true)
+   scene.traverseVisible(o=>{
+     if(!(o instanceof T.Mesh)||Array.isArray(o.material))return
+     const m=o.material
+     if(!m.visible||m.transparent||!m.depthWrite||m.isShaderMaterial||!o.layers.test(cam.layers))return
+     const roots:string[]=[]
+     let actor=false
+     for(let p:T.Object3D|null=o;p;p=p.parent){roots.push(p.name);if(p===ctx.actor?.scene)actor=true}
+     const t=targets.findIndex(t=>(!t.actor||actor)&&(!t.root||roots.includes(t.root))&&(!t.materials||t.materials.includes(m.name)))
+     if(t>=0){results[t].meshes++;candidates[t].push(o)}
+     const mat=shader(1+t,m.side)
+     let mesh:T.Mesh
+     if(o instanceof T.SkinnedMesh){
+       const copy=new T.SkinnedMesh(o.geometry,mat)
+       copy.bindMode=o.bindMode;copy.skeleton=o.skeleton
+       copy.bindMatrix.copy(o.bindMatrix);copy.bindMatrixInverse.copy(o.bindMatrixInverse)
+       mesh=copy
+     }else if(o instanceof T.InstancedMesh){
+       // World fixtures normally batch by index. Keep any custom instances
+       // with their original transforms.
+       const copy=new T.InstancedMesh(o.geometry,mat,0)
+       copy.count=o.count;copy.instanceMatrix=o.instanceMatrix;mesh=copy
+     }else mesh=new T.Mesh(o.geometry,mat)
+     mesh.morphTargetInfluences=o.morphTargetInfluences
+     mesh.matrixAutoUpdate=false;mesh.matrix.copy(o.matrixWorld)
+     mesh.frustumCulled=false
+     idScene.add(mesh)
+   })
+   renderer.setRenderTarget(out);renderer.render(idScene,cam)
+   renderer.readRenderTargetPixels(out,0,0,w,h,data)
+   for(let p=0;p<data.length;p+=4){
+     const i=data[p]-1
+     if(i<0)continue
+     const x=(p/4)%w,y=h-1-Math.floor(p/(4*w)),r=results[i]
+     r.pixels++
+     r.x0=Math.min(r.x0,x);r.y0=Math.min(r.y0,y)
+     r.x1=Math.max(r.x1,x);r.y1=Math.max(r.y1,y)
+     r.nearest=Math.min(r.nearest,256*data[p+1]+data[p+2])
+   }
+   // Independent CPU ray against the original posed target. Keep a pixel
+   // near the centre of its silhouette, away from small rasterization edges.
+   const ray=new T.Raycaster()
+   ray.near=cam.near;ray.far=cam.far
+   function verify(i:number){
+     const r=results[i]
+     if(r.pixels<40)return null
+     let nearest=Infinity,pixel=-1
+     const mx=.5*(r.x0+r.x1),my=.5*(r.y0+r.y1)
+     for(let y=Math.max(1,r.y0);y<=Math.min(h-2,r.y1);y+=2){
+       let k=((h-1-y)*w+Math.max(1,r.x0))*4
+       for(let x=Math.max(1,r.x0);x<=Math.min(w-2,r.x1);x+=2,k+=8){
+         if(data[k]!==i+1)continue
+         const distance=(x-mx)**2+(y-my)**2
+         if(distance>=nearest||data[k+4]!==i+1||data[k-4]!==i+1||data[k+w*4]!==i+1||data[k-w*4]!==i+1)continue
+         nearest=distance;pixel=k
+       }
+     }
+     if(pixel===-1)return null
+     const x=pixel/4%w,y=h-1-Math.floor(pixel/(4*w))
+     ray.setFromCamera(new T.Vector2((x+.5)*2/w-1,1-(y+.5)*2/h),cam)
+     const hit=ray.intersectObjects(candidates[i],false)[0],mm=data[pixel+1]*256+data[pixel+2]
+     return {x,y,mm,rayM:hit?.distance??null,errorMM:hit?Math.abs(hit.distance*1e3-mm):null}
+   }
+   return {method:'opaque-depth-v1',canvas:[w,h],eye:cam.position.toArray(),fov:cam.fov,near:cam.near,
+    objects:results.map(({nearest,x0,y0,x1,y1,...r},i)=>({...r,probe:verify(i),
+      fraction:r.pixels/(w*h),box:r.pixels?[x0,y0,x1+1-x0,y1+1-y0]:null,nearestM:nearest<65535?nearest*.001:null}))}
+ }finally{
+   renderer.setRenderTarget(old);out.dispose()
+   idScene.clear();shaders.forEach(m=>m.dispose())
+ }
+}

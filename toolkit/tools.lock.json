@@ -1,0 +1,69 @@
+{
+  "blender": {
+    "version": "5.2.6",
+    "url": "https://download.blender.org/release/Blender5.2/blender-5.2.6-windows-x64.zip",
+    "reference": "https://download.blender.org/release/Blender5.2/blender-5.2.6.sha256",
+    "sha256": "005457c5228eb777adadc3587a8d8eef864cac730b92001f6cffd1918c1f033e",
+    "exe": "blender-5.2.6-windows-x64/blender.exe",
+    "executable": "20821432bc48d2ab7318c99caa422d8e2754dafc7ef7b76185ebdb0ad6f598da",
+    "bytes": 405737032,
+    "license": "GPL-3.0-or-later",
+    "terms": "https://www.blender.org/about/license/",
+    "licenseFile": "blender-5.2.6-windows-x64/license/license.md",
+    "source": "https://projects.blender.org/blender/blender/commit/7ff2de0bb2c1",
+    "purpose": "bpy + Cycles CPU + glTF 5.2.42"
+  },
+  "chromium": {
+    "version": "159.0.8154.112-1.1",
+    "url": "https://github.com/ungoogled-software/ungoogled-chromium-windows/releases/download/159.0.8154.112-1.1/ungoogled-chromium_159.0.8154.112-1.1_windows_x64.zip",
+    "reference": "https://api.github.com/repos/ungoogled-software/ungoogled-chromium-windows/releases/tags/159.0.8154.112-1.1",
+    "sha256": "0605aabc71e05a580023bc660d07ba2bbc704c2605f641d955e35d01d27d311f",
+    "exe": "ungoogled-chromium_159.0.8154.112-1.1_windows_x64/chrome.exe",
+    "executable": "360e46e0f5808ca6b47d072883c485b964a632cc4031bdff412be46a18ab21f3",
+    "bytes": 207526857,
+    "license": "BSD-3-Clause",
+    "terms": "https://github.com/ungoogled-software/ungoogled-chromium-windows/blob/master/LICENSE",
+    "licenseFile": "chrome://credits",
+    "source": "https://github.com/ungoogled-software/ungoogled-chromium-windows/tree/605b889833622c8886334b148c7719ddaef1b856",
+    "purpose": "isolated WebGL2 playback, excludes bundled D3D compiler"
+  },
+  "gitleaks": {
+    "version": "8.30.1",
+    "url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_windows_x64.zip",
+    "reference": "https://api.github.com/repos/gitleaks/gitleaks/releases/tags/v8.30.1",
+    "sha256": "d29144deff3a68aa93ced33dddf84b7fdc26070add4aa0f4513094c8332afc4e",
+    "exe": "gitleaks.exe",
+    "executable": "17157e2ee8b76fc8b1d8bee607a250e34b8a8023c8bc81822d4b5ee4d78fcb7c",
+    "bytes": 8438883,
+    "license": "MIT",
+    "terms": "https://github.com/gitleaks/gitleaks/blob/v8.30.1/LICENSE",
+    "licenseFile": "LICENSE",
+    "source": "https://github.com/gitleaks/gitleaks/tree/v8.30.1",
+    "purpose": "release scans"
+  },
+  "codecs": {
+    "version": "9.1",
+    "exe": "ffmpeg.exe",
+    "executable": "5a9e413369331c9b9d3cb005e131c22e57aa4be6e642caba2120668e6e53827b",
+    "ffprobe": "67733775fa7195a2a39eaeade1288a146850a2459539f254be782f5027db89f2",
+    "pthreads": "3612f55e543d5b0b7881b6900dd3b2df889f02eaea844933b82771cdccdc51ab",
+    "purpose": "CPU libx264, native AAC and PNG. No network or HW encoders.",
+    "license": "GPL-2.0-or-later",
+    "recipe": "build/cpu-codecs.sh",
+    "source": "https://github.com/FFmpeg/FFmpeg/tree/74e4393595cf2b5857f0da925c4e0dd74ea306e5",
+    "terms": "https://ffmpeg.org/legal.html"
+  },
+  "basisu": {
+    "version": "1.60.0",
+    "url": "https://codeload.github.com/BinomialLLC/basis_universal/zip/323239a6a5ffa57d6570cfc403be99156e33a8b0",
+    "sha256": "b259efafc9264dc693b0f7168aad71557cf448b41fbb992222c49dc4154890ed",
+    "bytes": 104332694,
+    "license": "Apache-2.0 AND BSD-3-Clause AND MIT AND Unlicense",
+    "terms": "LICENSE, zstd/LICENSE, encoder/3rdparty and encoder/pvpngreader.cpp",
+    "purpose": "CPU UASTC 4x4 candidate; no OpenCL or libktx",
+    "exe": "basisu.exe",
+    "executable": "1e42b89721001ee7ac6e952258476c96b63cbb81130ae5d41160087cf632f49e",
+    "source": "https://github.com/BinomialLLC/basis_universal/tree/323239a6a5ffa57d6570cfc403be99156e33a8b0",
+    "recipe": "build/cpu-textures.ps1"
+  }
+}

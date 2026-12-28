@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "version": "v1.0.0",
+  "commit": "a52ebfae2b449946a30c9de0db693000fa8750a9",
+  "items": [
+    {
+      "path": "generated/scene.blend",
+      "purpose": "editable high resolution stage",
+      "public": true,
+      "terms": "Original project source, redistribution approved for this archive",
+      "author": "World Toolkit project",
+      "source": "original",
+      "license": "original",
+      "sha256": "72b6476c10b6ae92363843278c0059f4cba3fa0aefdc23a0e7cc510e7d9afd9d",
+      "bytes": 152026
+    },
+    {
+      "path": "generated/raw.glb",
+      "purpose": "source export before lossless processing",
+      "public": true,
+      "terms": "Original project source, redistribution approved for this archive",
+      "author": "World Toolkit project",
+      "source": "original",
+      "license": "original",
+      "sha256": "b59bd9143fc1346d51cff9a543e49c747001b75b4cb19c5552bc3909159d961f",
+      "bytes": 568552
+    },
+    {
+      "path": "generated/world.glb",
+      "purpose": "visually checked player model",
+      "public": true,
+      "terms": "Original project source, redistribution approved for this archive",
+      "author": "World Toolkit project",
+      "source": "original",
+      "license": "original",
+      "sha256": "8a3e5492e6e13f5501bc489ff29264a4446d53a70e972f65053eec8a16b66271",
+      "bytes": 318692
+    }
+  ]
+}

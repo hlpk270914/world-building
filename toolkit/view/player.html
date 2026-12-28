@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-Hans"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; worker-src blob:; connect-src data: blob:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark"><title>@@NAME@@</title>
+<style>
+:root{--panel:rgba(12,23,27,.84);--cream:#f5f0de;--hint:#d7d5c7;--gold:#f3d196;--line:#f5ebe136}
+*{box-sizing:border-box}html,body,#stage{margin:0;width:100%;height:100%;overflow:hidden;background:#172326;color:var(--cream);font:14px/1.5 WorldText,sans-serif;-webkit-font-smoothing:antialiased}
+canvas{display:block;width:100%;height:100%;cursor:grab;touch-action:none;outline:none}canvas:active{cursor:grabbing}
+[hidden],.clear .controls{display:none!important}#loading{position:fixed;inset:0;display:grid;place-items:center;align-content:center;gap:14px;text-align:center;background:#142125;z-index:9;letter-spacing:.16em}
+#mark{height:54px;width:54px;margin:auto;display:block;stroke:var(--gold);fill:none;stroke-width:1.2;stroke-linejoin:round}
+#loading{background:radial-gradient(ellipse at 50% 43%,#243940 0,#15282c 48%,#0f1d22 100%);overflow:auto;padding:24px}
+#opening{margin:4px 0 9px;font:500 clamp(24px,4vw,37px)/1.46 WorldText,serif;letter-spacing:.176em;max-width:min(82vw,600px);overflow-wrap:anywhere}
+#steps{display:flex;gap:6px;width:min(64vw,304px);margin:3px auto;height:2px}
+#steps i{flex:1;background:var(--line);transition:background .24s ease-in}
+#steps i.met{background:var(--gold)}
+#status{font-size:13px;letter-spacing:.11em;color:var(--hint);max-width:min(88vw,640px);overflow-wrap:anywhere}
+#reading{color:#9eafa9;letter-spacing:.05em;font:12px/1.7 system-ui,sans-serif}
+@media(prefers-reduced-motion:no-preference){
+ #steps i.now{background:#d8bd93;animation:warmup 2.3s ease-in-out infinite}
+ @keyframes warmup{0%,100%{opacity:.47}50%{opacity:1}}
+}
+.controls{position:fixed;inset:0;pointer-events:none;user-select:none}
+header{position:absolute;top:max(22px,env(safe-area-inset-top));left:clamp(18px,3.2vw,64px);text-shadow:0 1px 10px #0d191d,0 1px 3px #0d191d;display:flex;gap:16px;align-items:center}
+h1{font:500 clamp(24px,2.1vw,38px)/1.35 WorldText,sans-serif;letter-spacing:.18em;margin:0 0 .08em}#tag{font:600 10px/1.5 system-ui;letter-spacing:.22em}
+#seal{font:500 13px/1.1 WorldText,sans-serif;padding:8px 6px;background:#842f23e6;border:1px solid #ebbd8e99;writing-mode:vertical-lr;letter-spacing:.2em;border-radius:3px}
+button,.bar,dialog{background:var(--panel);color:var(--cream);border:1px solid var(--line);pointer-events:auto}
+button{cursor:pointer;font:inherit;letter-spacing:.05em;border-radius:8px;padding:9px 15px;min-height:42px;white-space:nowrap;touch-action:manipulation}
+button:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+button:hover,button[aria-pressed=true]{background:#faebc61b;color:var(--gold)}
+.bar{display:flex;align-items:center;gap:2px;max-width:calc(100vw - 24px);padding:4px;border-radius:12px;box-shadow:0 4px 26px #09161920}
+.bar button{border-color:transparent;background:transparent} .bar button:hover,.bar button[aria-pressed=true]{background:#f5e6cb1b}
+nav{position:absolute;bottom:max(25px,env(safe-area-inset-bottom));left:50%;transform:translateX(-50%);width:max-content}
+.sep{height:18px;margin:0 3px;border-right:1px solid var(--line)}
+.clock{position:absolute;top:max(24px,env(safe-area-inset-top));right:clamp(16px,3.2vw,64px)}
+#time{margin-left:7px;font:500 16px/1.2 WorldText,monospace;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+#day{padding-inline:11px}.meter{position:absolute;bottom:0;width:100%;height:3px}#line{height:100%;width:100%;transform-origin:0 0;background:var(--gold)}
+#tip{position:absolute;bottom:max(94px,calc(75px + env(safe-area-inset-bottom)));left:50%;transform:translateX(-50%);margin:0;width:max-content;max-width:90%;text-align:center;border-radius:6px;padding:6px 13px;background:#0e1a20ae;color:var(--cream);font-size:13px;letter-spacing:.05em;transition:opacity .4s}
+dialog{max-width:min(540px,92vw);border-radius:16px;padding:clamp(20px,4vw,38px);background:#12232a;max-height:85vh;overflow:auto}
+dialog::backdrop{background:#05111599}dialog h2{font:26px/1.35 WorldText,sans-serif;letter-spacing:.1em;margin:0 0 10px}dialog p{color:var(--hint);line-height:1.88}dialog button{margin:6px 6px 0 0}
+details{margin:14px 0;cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 WorldText,monospace;max-height:25vh;overflow:auto}
+#pad{display:none;position:absolute;bottom:168px;left:23px;width:116px;aspect-ratio:1;border-radius:50%;border:1px solid #f7f4da66;pointer-events:auto;background:#14232733;touch-action:none}
+#stick{position:absolute;left:35px;top:35px;width:44px;height:44px;border-radius:50%;background:#f8efcfaa;pointer-events:none}
+@media(pointer:coarse){.roam #pad{display:block}}
+@media(max-width:760px){header{gap:10px;top:16px}#tag{font-size:8px}.bar button{font-size:13px;padding:7px 10px}#seal{display:none}.clock{top:14px}.sep{display:none}nav{justify-content:center;flex-wrap:wrap;width:min(358px,94vw);bottom:max(12px,env(safe-area-inset-bottom))}#tip{bottom:130px}#lock{display:none}}
+@media(max-height:460px){nav{bottom:7px;width:max-content}#tip{display:none}header,.clock{top:7px}#pad{bottom:80px}}
+</style></head><body>
+<div id="stage"></div>
+<div id="loading"><svg viewBox="0 0 48 48" id="mark"><circle cx="24" cy="24" r="20"/><path d="M8 25L24 9l16 16M13 32h22M16 23v7m8-12v12m8-7v7M20 37h8"/></svg><div id="opening"></div>
+<div aria-hidden="true" id="steps"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+<div id="status" role="status">正在读取场景</div>
+<div id="reading">在本机加载 · 初次打开请稍候</div></div>
+<section class="controls">
+<header><span id="seal">漫游</span><div><h1 id="title"></h1><div id="tag"></div></div></header>
+<div class="bar clock" id="dial"><time id="time">00:00</time><button id="day" title="切换时段 (T)">换时</button><button id="lock" title="锁定或流动世界时刻 (L)">锁定</button></div>
+<div id="pad"><div id="stick"></div></div>
+<p id="tip"></p>
+<nav class="bar" aria-label="世界操作"><button id="tour">导览</button><button id="roam">漫游</button><div class="sep"></div>
+<button id="action">开合</button><button id="pause">暂停</button><button id="sound">听声音</button>
+<div class="sep"></div><button id="quality">高质</button><button id="reset">复位</button><button id="help">说明</button><button id="hide" title="隐去界面 (H)">净屏</button></nav>
+<div class="meter"><div id="line"></div></div>
+</section>
+<dialog id="guide"><h2 id="subtitle"></h2>
+<p>拖动画面环顾四周，滚轮调整视角。按 W A S D 或方向键行走，Q 和 E 改变视点高度。触屏用左侧摇杆移动。点「导览」平滑回到摄影轨。</p>
+<p>空格暂停或恢复，R 复位，F 操作场景，T 换时段，L 锁定天色。H 隐去界面，双击画面或再按 H 恢复。声音由点击开启，戴耳机可以听到方位。</p>
+<button id="flow">时间流动</button><button id="fullscreen">全屏</button><button id="photo">保存画面</button>
+<details><summary>许可与来源</summary><pre id="credits"></pre></details>
+<button id="back" autofocus>返回场景</button></dialog>
+<script id="input" type="application/json">@@INPUT@@</script>
+<script>@@SCRIPT@@</script></body></html>

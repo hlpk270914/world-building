@@ -1,0 +1,979 @@
+import * as T from 'three'
+import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js'
+import {eachMesh} from './core'
+import {fit,rushHat} from './tailor'
+import type {Context} from './core'
+const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
+function action(root:T.Object3D,clips:T.AnimationClip[]){
+ const mixer=new T.AnimationMixer(root)
+ for(const c of clips){
+   const ac=mixer.clipAction(c)
+   ac.setLoop(T.LoopOnce,1);ac.clampWhenFinished=true;ac.play()
+ }
+ return {mixer,move(t:number){
+   for(const a of clips){const ac=mixer.clipAction(a);ac.enabled=true;ac.paused=false;ac.time=t}
+   mixer.update(0)
+ }}
+}
+function skin(root:T.Object3D){
+ const done=new Set()
+ eachMesh(root,o=>{
+   o.castShadow=true;o.receiveShadow=true
+   // Use conservative dynamic bounds once the pose has been sampled.
+   o.frustumCulled=false
+   const m=o.material
+   if(done.has(m))return
+   done.add(m)
+   if(m.map)m.map.anisotropy=8
+   if(m.name==='Eyes'){m.roughness=.183;m.color.set('#f1f0e7')}
+   const density=({'Soft black':.492,'Warm black':.561,'Dormant silver':.371,'Guard hairs':.179} as Record<string,number>)[m.name]
+   if(density){
+     m.side=T.DoubleSide;m.transparent=true;m.opacity=density;m.depthWrite=false;m.forceSinglePass=true;m.roughness=.767
+     if(m.name==='Guard hairs')o.castShadow=false
+   }
+   if(m.name==='Sable undercoat'){
+     if(!o.geometry.getAttribute('_bud'))throw Error('missing hairline coordinates')
+     m.side=T.DoubleSide;m.transparent=true;m.depthWrite=false;m.forceSinglePass=true
+     o.renderOrder=-2
+   }
+   if(m.name==='Hair'||m.name.startsWith('Eye')&&m.name!=='Eyes'){
+     const hair=m.name==='Hair'
+     m.alphaTest=hair?.012:.014;m.opacity=hair?1:m.name==='Eyelashes'?.406:.643
+     m.alphaToCoverage=false;m.transparent=true;m.depthWrite=false;m.side=T.DoubleSide
+     // The opaque head provides the depth stop. Blend the fine ends of the
+     // cut into its surface before drawing the outer wisps.
+     if(hair)o.renderOrder=-1
+     m.roughness=hair?.681:.794;m.color.set(hair?'#806b60':'#49362f')
+     if(m.name==='Eyelashes'){
+       // Very fine tapered geometry. No dithered depth writes on the skin.
+       m.forceSinglePass=true;m.color.set('#281814');m.roughness=.73;o.castShadow=false
+     }
+   }
+   if(m.name.startsWith('Skin'))m.roughness=.487
+   if(m.name==='Shoes'){m.color.set('#232326');m.roughness=.81}
+   if(m.name==='Storm blue ramie')m.color.set('#375065')
+ })
+}
+function aim(bone:T.Object3D,joint:T.Object3D,target:T.Vector3){
+ const pivot=bone.getWorldPosition(V()),dir=joint.getWorldPosition(V()).sub(pivot).normalize()
+ const q=new T.Quaternion().setFromUnitVectors(dir,target.clone().sub(pivot).normalize())
+ const p=bone.parent!.getWorldQuaternion(new T.Quaternion())
+ bone.quaternion.premultiply(p.clone().invert().multiply(q).multiply(p));bone.updateMatrixWorld(true)
+}
+function reach(arm:T.Object3D,elbow:T.Object3D,hand:T.Object3D,goal:T.Vector3,pole:T.Vector3){
+ const origin=arm.getWorldPosition(V()),joint=elbow.getWorldPosition(V()),end=hand.getWorldPosition(V())
+ const a=joint.distanceTo(origin),b=end.distanceTo(joint)
+ const n=goal.clone().sub(origin).normalize(),d=Math.min(a+b-.00001,Math.max(.01,goal.distanceTo(origin)))
+ const h=Math.max(-a,Math.min(a,(d*d+a*a-b*b)/(2*d)))
+ const bend=pole.addScaledVector(n,-n.dot(pole)).normalize()
+ const target=origin.clone().addScaledVector(n,h).addScaledVector(bend,Math.sqrt(Math.max(0,a*a-h*h)))
+ aim(arm,elbow,target);aim(elbow,hand,goal)
+}
+// Make a single frame about the tool axis. The back and sides of each
+// finger curl along tangents to the shaft, independently of camera position.
+function rotateWorld(bone:T.Object3D,q:T.Quaternion){
+ const p=bone.parent!.getWorldQuaternion(new T.Quaternion())
+ bone.quaternion.premultiply(p.clone().invert().multiply(q).multiply(p));bone.updateMatrixWorld(true)
+}
+function toolGrip(chain:T.Object3D[],digits:T.Object3D[][],goal:T.Vector3,x:T.Vector3,up:T.Vector3,z:T.Vector3,i:number,r:number,tuning:number[],lift:number){
+ const [a,e,h,m]=chain
+ const side=i?1:-1
+ const palmLength=m.getWorldPosition(V()).distanceTo(h.getWorldPosition(V()))
+ const base=goal.clone().addScaledVector(up,r+tuning[0]*.001).addScaledVector(z,tuning[1]*.001)
+ const wrist=base.clone().addScaledVector(z,palmLength*.975).addScaledVector(up,palmLength*.224)
+ // Allocate the last centimetre of a high stroke to the shoulder girdle.
+ // Rotate the clavicle about the sternum, preserving both arm lengths.
+ const clavicle=a.parent!,u=a.getWorldPosition(V()),w=e.getWorldPosition(V()),end=h.getWorldPosition(V())
+ const span=u.distanceTo(w)+w.distanceTo(end)
+ if(u.distanceTo(wrist)>span-.007){
+   const root=clavicle.getWorldPosition(V()),lever=u.sub(root),r=lever.length()
+   const dir=wrist.clone().sub(root),d=dir.length()
+   dir.normalize()
+   const across=lever.dot(dir),cos=(d*d+r*r-(span-.004)**2)/(2*d)
+   const delta=cos-across
+   const next=T.MathUtils.clamp(across+.5*(delta+Math.sqrt(delta*delta+.000016)),-r+.0001,r-.0001)
+   const tangent=lever.addScaledVector(dir,-across).normalize()
+   aim(clavicle,a,root.addScaledVector(dir,next).addScaledVector(tangent,Math.sqrt(Math.max(0,r*r-next*next))))
+ }
+ reach(a,e,h,wrist,x.clone().multiplyScalar(-side*(1-.35*lift)).addScaledVector(up,-.46-.75*lift).addScaledVector(z,.572-.512*lift))
+ aim(h,m,base)
+ const lat=digits[1][0].getWorldPosition(V()).sub(digits[4][0].getWorldPosition(V()))
+ const axis=m.getWorldPosition(V()).sub(h.getWorldPosition(V())).normalize()
+ lat.addScaledVector(axis,-lat.dot(axis)).normalize()
+ const want=x.clone().multiplyScalar(side)
+ want.addScaledVector(axis,-axis.dot(want)).normalize()
+ const theta=Math.atan2(axis.dot(lat.clone().cross(want)),lat.dot(want))
+ rotateWorld(h,new T.Quaternion().setFromAxisAngle(axis,theta))
+ let maximum=0,penetration=0
+ for(const [k,d]of digits.entries()){
+   for(let j=0;j<2;j++){
+     const p=d[j].getWorldPosition(V()),rel=p.clone().sub(goal)
+     const y=rel.dot(up),w=rel.dot(z)
+     const distance=Math.max(.00001,Math.hypot(y,w))
+     let dir
+     if(k===0){
+       const tip=goal.clone().addScaledVector(x,side*(j?.034:.044)).addScaledVector(up,j?-.015:.019).addScaledVector(z,r+.001*(j?tuning[3]:tuning[2]))
+       dir=tip.sub(p)
+     }else{
+       const beta=Math.min(1,(r+tuning[k*3+1+j]*.001)/distance),cos=-Math.sqrt(1-beta*beta)
+       dir=up.clone().multiplyScalar((cos*y+beta*w)/distance).addScaledVector(z,(cos*w-beta*y)/distance)
+     }
+     aim(d[j],d[j+1],p.clone().add(dir))
+     const stop=d[j+1].getWorldPosition(V()),du=stop.clone().sub(p)
+     const dy=du.dot(up),dz=du.dot(z)
+     const a=T.MathUtils.clamp(-(dy*y+dz*w)/(dy*dy+dz*dz+.0000001),0,1)
+     const min=Math.hypot(y+a*dy,w+a*dz)
+     if(k!==0)penetration=Math.max(penetration,r-min)
+     if(k===2&&j===0)maximum=Math.max(maximum,Math.abs(min-(r+tuning[k*3+1]*.001)))
+   }
+   const nail=d[2]
+   rotateWorld(nail,new T.Quaternion().setFromAxisAngle(x,k===0?.321:tuning[k*3+3]))
+ }
+ return {error:maximum,penetration,wrist:wrist.distanceTo(h.getWorldPosition(V()))}
+}
+export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavements:T.Box3[],hidden:(f:T.Frustum,b:T.Box3)=>boolean){
+ const model=ctx.actor,stage=ctx.config.geometry.floor
+ const actor=model.scene as T.Group
+ actor.position.y=stage;actor.userData.dynamic=true
+ skin(actor);ctx.scene.add(actor)
+ const act=action(actor,model.animations)
+ const motion=ctx.motion,bowl=ctx.world.getObjectByName('TeaBowl')!
+ const touch=actor.getObjectByName('middle_01_l')!
+ const feet=['foot_l','foot_r'].map(name=>actor.getObjectByName(name)!)
+ const footBind=feet.map(n=>{
+    let bind:T.Matrix4|undefined
+    actor.traverse(o=>{
+      if(!bind&&o instanceof T.SkinnedMesh){
+         const j=o.skeleton.bones.indexOf(n as T.Bone)
+         if(j>=0)bind=o.skeleton.boneInverses[j]
+      }
+    })
+    if(!bind)throw Error('missing foot inverse')
+    return bind as T.Matrix4
+ })
+ const heelBind=footBind.map(inv=>{const p=V().setFromMatrixPosition(inv.clone().invert());p.y-=motion.checks[0][2][1];p.z-=.022;return p})
+ const heelLocal=heelBind.map((p,i)=>p.clone().applyMatrix4(footBind[i]))
+ const toeLocal=heelBind.map((p,i)=>p.clone().add(V(Math.sign(p.x)*.004,.0004,.17)).applyMatrix4(footBind[i]))
+ const face=actor.getObjectByName('head')!,hand=actor.getObjectByName('hand_r')!
+ if(!face||!hand||!feet[0])throw Error('skeleton binding')
+ const rower=clone(actor)
+ rower.position.set(0,0,0);rower.name='Pilot';rower.userData.dynamic=true;hull.add(rower)
+ const jacket=new T.MeshStandardMaterial({color:'#694a36',roughness:.82});jacket.name='Boat jacket'
+ eachMesh(rower,o=>{
+   if(o.material.name==='Storm blue ramie')o.material=jacket
+   if(o.material.name==='Shoes'){o.material=o.material.clone();o.material.color.set('#372c22')}
+ })
+ fit(rower,ctx.config.portraits?.pilot)
+ const conical=rushHat(hull)
+ // Per-side grip calibration in the project. First four values in mm
+ // locate palm and thumb. Each digit adds two pad radii and a curl (rad).
+ const binding:number[][]=ctx.config.handle
+ if(!binding||binding.length!==2||binding.some(v=>v.length!==16||v.some(x=>!Number.isFinite(x))))throw Error('missing calibrated scull grip')
+ const pilot=action(rower,model.animations)
+ const b=(name:string)=>rower.getObjectByName(name)!
+ const arms=['r','l'].map(side=>['upperarm_','lowerarm_','hand_','middle_01_'].map(key=>b(key+side)))
+ const spine=[b('spine_01'),b('spine_02'),b('spine_03'),b('neck_01'),b('head')]
+ const legs=['r','l'].map(side=>['thigh_','calf_','foot_'].map(n=>b(n+side)))
+ const fingers=['r','l'].map(side=>['thumb','index','middle','ring','pinky'].map(n=>[1,2,3].map(idx=>b(n+'_0'+idx+'_'+side))))
+ const links=[...new Set([b('clavicle_r'),b('clavicle_l'),...arms.flat(),...legs.flat(),...fingers.flat(2),...spine])],baseRotations=links.map(n=>n.quaternion.clone())
+ const pilotFeet=b('pelvis'),skull=b('head')
+ rower.rotation.y=3.158;rower.scale.setScalar(.96)
+ // Fit the seated performance to the thwart. Then solve the two arms in the local oar frame.
+ pilot.move(20.91)
+ const origin=hull.worldToLocal(pilotFeet.getWorldPosition(V()))
+ rower.position.add(V(1.416,.532,.114).sub(origin))
+ rower.updateMatrixWorld(true)
+ // The pilot has a dedicated grip pose. A change to the host's lap or tea
+ // gesture must not rotate the oarsman's fingers around the shaft.
+ links.forEach((n,i)=>{
+   const pose=ctx.config.pilotPose?.[n.name]
+   if(pose)baseRotations[i].fromArray(pose).normalize()
+   else baseRotations[i].copy(n.quaternion)
+ })
+ const feetPos=[V(),V()],toes=[V(),V()]
+ // A palm and five last phalanges on each side. Use the world transforms
+ // after animation so the short contact penumbra travels with the pads.
+ const pads=['l','r'].flatMap(k=>['middle_01','thumb_03','index_03','middle_03','ring_03','pinky_03'].map(id=>actor.getObjectByName(id+'_'+k)!))
+ const padsPos=pads.map(()=>V())
+ const lapPoints=Array.from({length:10},()=>new T.Vector4(0,0,0,0))
+ const lapAnchors:{pad:number,at:T.Vector3,ref:T.Vector4}[]=[]
+ // Conservative per-part bounds follow the evaluated rig. With non-negative
+ // normalized skin weights, a vertex is inside the convex hull of its bone
+ // images. Cover that hull by the union AABB. Sum all possible morph deltas
+ // first, including simultaneous blink and expression tracks.
+ const jointBounds=new WeakMap<T.BufferGeometry,Map<number,T.Box3>>()
+ function influenceBoxes(g:T.BufferGeometry,vertices?:number[]){
+   const saved=!vertices&&jointBounds.get(g)
+   if(saved)return saved
+   const perBone=new Map<number,T.Box3>(),a=g.getAttribute('position')
+   const idx=g.getAttribute('skinIndex'),weights=g.getAttribute('skinWeight')
+   const base=V(),delta=V(),lo=V(),hi=V(),morph=g.morphAttributes.position||[]
+   for(let j=0;j<(vertices?vertices.length:a.count);j++){
+     const k=vertices?vertices[j]:j
+     base.fromBufferAttribute(a,k);lo.copy(base);hi.copy(base)
+     for(const d of morph){
+       delta.fromBufferAttribute(d,k)
+       if(!g.morphTargetsRelative)delta.sub(base)
+       lo.x+=Math.min(0,delta.x);lo.y+=Math.min(0,delta.y);lo.z+=Math.min(0,delta.z)
+       hi.x+=Math.max(0,delta.x);hi.y+=Math.max(0,delta.y);hi.z+=Math.max(0,delta.z)
+     }
+     let sum=0
+     for(let m=0;m<weights.itemSize;m++){
+       const w=weights.getComponent(k,m)
+       if(w===0)continue
+       if(w<0)throw Error('negative skeletal weight')
+       sum+=w
+       const joint=idx.getComponent(k,m)
+       let box=perBone.get(joint)
+       if(!box){box=new T.Box3();perBone.set(joint,box)}
+       box.expandByPoint(lo);box.expandByPoint(hi)
+     }
+     if(!Number.isFinite(sum)||Math.abs(sum-1)>.00012)throw Error('unnormalized skin influences')
+   }
+   if(!vertices)jointBounds.set(g,perBone)
+   return perBone
+ }
+ // A long sleeve or hair lock can be outside a camera or cube face
+ // even when its coarse sphere overlaps it. Work from the same live
+ // envelope used for the vertex checks. Keep a conservative fallback
+ // when a morph extrapolates, or a caller moves a rig after evaluation.
+ const tighter=new WeakMap<T.SkinnedMesh,{local:T.Box3,world:T.Box3,last:T.Matrix4}>()
+ function dressBounds(root:T.Object3D){
+   const parts:{mesh:T.SkinnedMesh,boxes:Map<number,T.Box3>}[]=[]
+   root.traverse(o=>{if(o instanceof T.SkinnedMesh){
+     o.boundingSphere=new T.Sphere()
+     o.frustumCulled=true
+     const cache={local:new T.Box3(),world:new T.Box3(),last:new T.Matrix4()}
+     tighter.set(o,cache)
+     const coarse=o.intersectsFrustum.bind(o)
+     o.intersectsFrustum=f=>coarse(f)&&(cache.world.isEmpty()||!cache.last.equals(o.matrixWorld)||(f.intersectsBox(cache.world)&&(!(f instanceof T.Frustum)||!hidden(f,cache.world))))
+     parts.push({mesh:o,boxes:influenceBoxes(o.geometry)})
+   }})
+   const matrix=new T.Matrix4(),temp=new T.Box3(),local=new T.Box3()
+   return ()=>{
+     for(const {mesh,boxes} of parts){
+       const boxState=tighter.get(mesh)!
+       if(mesh.morphTargetInfluences?.some(x=>x<0||x>1)){
+         boxState.local.makeEmpty();boxState.world.makeEmpty()
+         mesh.computeBoundingSphere()
+         continue
+       }
+       local.makeEmpty()
+       for(const [n,box] of boxes){
+         matrix.copy(mesh.bindMatrixInverse).multiply(mesh.skeleton.bones[n].matrixWorld)
+           .multiply(mesh.skeleton.boneInverses[n]).multiply(mesh.bindMatrix)
+         local.union(temp.copy(box).applyMatrix4(matrix))
+       }
+       local.expandByScalar(.004).getBoundingSphere(mesh.boundingSphere!)
+       boxState.local.copy(local);boxState.last.copy(mesh.matrixWorld)
+       boxState.world.copy(local).applyMatrix4(boxState.last)
+     }
+   }
+ }
+ // Slow path for the review command. Validate real vertices after posing,
+ // independently of the conservative box construction used during playback.
+ function verifyEnvelopes(){
+    let verified=0
+    const p=V()
+    for(const root of [actor,rower,...patrons.map(p=>p.guest)])if(root.visible)root.traverse(o=>{
+      if(!(o instanceof T.SkinnedMesh))return
+      const bounds=tighter.get(o)
+      const count=o.geometry.getAttribute('position').count
+      for(let i=0;i<count;i++){
+        o.getVertexPosition(i,p)
+        if(!o.boundingSphere?.containsPoint(p))throw Error('skinning bounds missed '+o.name+' vertex '+i)
+        if(bounds&&!bounds.world.isEmpty()){
+           if(!bounds.local.containsPoint(p)||!bounds.world.containsPoint(p.applyMatrix4(o.matrixWorld)))throw Error('live box missed '+o.name+' vertex '+i)
+        }
+      }
+      verified+=count
+    })
+    return verified
+ }
+ const bodyBounds=dressBounds(actor),pilotBounds=dressBounds(rower)
+ let hatClearance=2
+ function brim(){
+   conical.updateMatrixWorld(true)
+   const inverse=conical.matrixWorld.clone().invert()
+   const upRadius=.267,tilt=.151/upRadius
+   let clearance=2
+   function check(p:T.Vector3,r:number){
+      p.applyMatrix4(inverse)
+      const u=Math.hypot(p.x,p.z),height=.0755-u*tilt-p.y
+      const gap=u>upRadius?Math.hypot(u-upRadius,Math.min(0.,p.y+.0755)):height/Math.hypot(1,tilt)
+      clearance=Math.min(clearance,gap-r)
+   }
+   for(let i=0;i<=16;i++)check(V(-.851+i*.05319,0,0).applyMatrix4(scull.matrixWorld),.0253)
+   for(const side of fingers)for(const digit of side)for(const knuckle of digit)check(V().setFromMatrixPosition(knuckle.matrixWorld),.012)
+   for(const [,elbow,h,m]of arms){
+     const wrist=V().setFromMatrixPosition(h.matrixWorld)
+     check(wrist.clone().lerp(V().setFromMatrixPosition(m.matrixWorld),.52),.039)
+     check(wrist.clone().lerp(V().setFromMatrixPosition(elbow.matrixWorld),.27),.067)
+   }
+   return clearance
+ }
+ // Patrons share the fitted skeleton, but have independent sampled clips,
+ // tailored colours, body scale and head motion. Only their occupancy follows
+ // the sky clock. Walking, turning and sitting continue in real seconds.
+ function patron(spec:any,index:number){
+    const guest=clone(actor)
+    guest.name='Visitor '+index
+    eachMesh(guest,o=>{
+      const name=o.material.name
+      if(name==='Storm blue ramie'||name==='Indigo binding'||name==='Oat linen'||name.startsWith('Skin')){
+        o.material=o.material.clone()
+        if(name==='Storm blue ramie')o.material.color.set(spec.coat)
+        else if(name==='Indigo binding')o.material.color.set(spec.sash)
+        else if(name==='Oat linen')o.material.color.set(index?'#acb8a7':'#d1beb3')
+        else o.material.color.multiply(new T.Color(index?'#e6dad0':'#ffefdf'))
+      }
+    })
+    fit(guest,ctx.config.portraits?.[index?'east':'west'])
+    const scale=spec.scale,sign=spec.mirror?-1:1
+    guest.scale.set(sign*scale,scale,scale)
+    guest.position.set(spec.table[0]+.1*sign*scale,stage,spec.table[1]+.36*scale)
+    ctx.scene.add(guest)
+    const door=ctx.world.getObjectByName(spec.door)!
+    const game=action(guest,model.animations),bounds=dressBounds(guest)
+    game.move(0)
+    const idle=new Map<T.Object3D,T.Quaternion>(),rightArm=guest.getObjectByName('upperarm_r')!
+    rightArm.traverse(o=>{if(o instanceof T.Bone)idle.set(o,o.quaternion.clone())})
+    const skull=guest.getObjectByName('head')!,root=guest.getObjectByName('pelvis')!
+    const pivot=V(),hinge=door.position.clone()
+    const savedHead=skull.quaternion.clone()
+    let seated=false,known=false,at=0,phase='absent',origin=0,slot=0
+    return {
+     guest,game,clear(){known=false},
+     tick(t:number,count:number,jump:boolean){
+       const desired=count>index
+       if(!known||jump){seated=desired;known=true;at=-99}
+       if(seated!==desired){seated=desired;at=t}
+       const age=t-at
+       let walking=false,turn=0.,blend=0.
+       if(seated){
+         if(age<4.8){phase='arriving';slot=1.68+age;walking=true;blend=1}
+         else if(age<7.9){phase='sitting';slot=Math.min(11.16,8.1+(age-4.8));blend=1.-T.MathUtils.smoothstep(slot,8.1,8.68)}
+         else{phase='seated';slot=20.252+.913*Math.sin(t*.81+spec.phase);turn=.31*Math.sin(.89*t+spec.phase)}
+       }else if(age<8.89){
+         phase='leaving'
+         if(age<2.69)slot=23.3+age
+         else if(age<4.1){slot=28.01+age-2.69;blend=1}
+         else{slot=29.44+age-4.1;walking=true;blend=1}
+       }else phase='absent'
+       guest.visible=phase!=='absent'
+       if(!guest.visible){door.position.copy(hinge);return}
+       skull.quaternion.copy(savedHead)
+       game.move(slot)
+       savedHead.copy(skull.quaternion)
+       if(blend>0){
+          for(const [joint,q]of idle)joint.quaternion.slerp(q,blend)
+          if(walking)rightArm.rotateZ(.146*Math.sin((slot-1.68)*Math.PI/.48))
+       }
+       skull.rotateY(turn+.081*Math.sin(t*.91+spec.phase))
+       skull.rotateX(.109+.083*Math.sin(1.31*t+spec.phase))
+       const seatedAmount=T.MathUtils.smoothstep(slot,9.48,11.03)*(1-T.MathUtils.smoothstep(slot,23.3,24.95))
+       guest.position.y=stage+seatedAmount*(.435-.47*scale)
+       guest.updateMatrixWorld(true);bounds()
+       pivot.setFromMatrixPosition(root.matrixWorld)
+       const edge=Math.abs(pivot.x-door.position.x)
+       door.position.z=hinge.z+1.186*(1-T.MathUtils.smoothstep(edge,.42,.98))
+     },
+     info(){return {visible:guest.visible,state:phase,position:pivot.toArray(),frame:slot,paint:spec.coat,scale:guest.scale.toArray(),door:door.position.toArray()}}
+    }
+ }
+ const patrons:ReturnType<typeof patron>[]=(ctx.config.geometry.patrons||[]).map(patron)
+ // Shade the eye in the eyelid's coordinates. The eyeball moves under
+ // the lid, so neither iris UVs nor its unposed position can locate it.
+ // Each character owns its own material, including cloned visitor rigs.
+ const eyeMaterials=new Set<T.Material>()
+ for(const role of [actor,rower,...patrons.map(p=>p.guest)]){
+   const surface:T.SkinnedMesh[]=[],globes:T.SkinnedMesh[]=[]
+   role.traverse(o=>{
+     if(!(o instanceof T.SkinnedMesh))return
+     if(o.material.name.startsWith('Skin'))surface.push(o)
+     if(o.material.name==='Eyes')globes.push(o)
+   })
+   if(surface.length!==1||globes.length!==1)throw Error('eye sockets require the matching face')
+   const eye=globes[0],face=surface[0],bones=face.skeleton,index=bones.bones.findIndex(o=>o.name==='head')
+   const keys=face.morphTargetDictionary!,left=keys['eye-left-closure'],right=keys['eye-right-closure']
+   if(index<0||left===undefined||right===undefined)throw Error('missing eyelid rig')
+   let mat=eye.material as T.MeshStandardMaterial
+   if(eyeMaterials.has(mat))eye.material=mat=mat.clone()
+   eyeMaterials.add(mat)
+   const inverse=new T.Matrix4(),lids=new T.Vector2()
+   Object.defineProperty(mat.userData,'socket',{value:{inverse,lids}})
+   eye.onBeforeRender=()=>{
+     inverse.multiplyMatrices(bones.bones[index].matrixWorld,bones.boneInverses[index]).invert()
+     const morph=face.morphTargetInfluences!
+     lids.set(morph[left],morph[right])
+   }
+ }
+
+ let maxGap=0,tNow=0,segment='',ferryGap=0,wristGap=0,penetration=0,footGap=0
+ const grip=V()
+ // Solve after sampling the baked pose, before evaluating any visible
+ // vertex. Interpolated bone rotations do not preserve the planted foot,
+ // even when both keys on either side of a render time are exact.
+ const stance=[false,false],rock=[0,0]
+ const fitSole=feet.map((foot,i)=>{
+    const knee=foot.parent!,hip=knee.parent!
+    if(!knee.name.startsWith('calf_')||!hip.name.startsWith('thigh_'))throw Error('ankle hierarchy')
+    const chain=[hip,knee,foot],baked=chain.map(n=>n.quaternion.clone())
+    const pads:{offset:T.Vector3,fore:boolean}[]=[]
+    actor.traverse(o=>{
+       if(!(o instanceof T.SkinnedMesh)||o.material.name!=='Worked sole')return
+       const a=o.geometry.getAttribute('position')
+       for(let j=0;j<a.count;j++){
+         if(Number(a.getX(j)<0)!==i||a.getY(j)>-.0095)continue
+         const p=V().fromBufferAttribute(a,j).applyMatrix4(footBind[i])
+         if(!pads.some(s=>p.distanceToSquared(s.offset)<1.e-8))pads.push({offset:p,fore:a.getZ(j)>.083})
+       }
+    })
+    if(!pads.some(p=>p.fore)||!pads.some(p=>!p.fore))throw Error('missing foot samples')
+    const tx=V(),axis=V(),aim=V()
+    const rot=new T.Quaternion(),inv=new T.Quaternion(),roll=new T.Quaternion()
+    const landing=V(),bends=V()
+    const nearby:T.Box3[]=[]
+    let fore=0,heel=0
+    const plane=()=>{
+       fore=heel=-Infinity
+       for(const p of pads){
+         tx.copy(p.offset).applyQuaternion(rot).add(landing)
+         for(const s of nearby){
+            if(tx.x<s.min.x||tx.x>s.max.x||tx.z<s.min.z||tx.z>s.max.z)continue
+            const a=s.max.y-tx.y
+            if(p.fore)fore=Math.max(fore,a)
+            else heel=Math.max(heel,a)
+         }
+       }
+    }
+    return {
+       restore(){chain.forEach((n,k)=>n.quaternion.copy(baked[k]))},
+       project(goal:T.Vector3,h:number,theta:number){
+         chain.forEach((n,k)=>baked[k].copy(n.quaternion))
+         stance[i]=h<.0000011
+         rock[i]=theta
+         if(h>=.036)return
+         foot.getWorldQuaternion(rot)
+         const influence=1-T.MathUtils.smoothstep(h,.0001,.036)
+         landing.copy(goal);landing.y-=h
+         nearby.length=0
+         for(const b of pavements){
+           if(b.min.x<goal.x+.239&&b.max.x>goal.x-.239&&b.min.z<goal.z+.239&&b.max.z>goal.z-.239)nearby.push(b)
+         }
+         plane()
+         if(!Number.isFinite(Math.max(heel,fore)))return
+         if(Number.isFinite(heel)&&Number.isFinite(fore)){
+            // Small pitch following differently dressed stones. Keep the
+            // intentional toe-up pose in the swing, and limit the correction.
+            const angle=T.MathUtils.clamp((fore-heel)/.157,-.017,.017)*(1-T.MathUtils.smoothstep(h,.00006,.005))*(1-T.MathUtils.smoothstep(Math.abs(theta),.0001,.029))
+            axis.subVectors(toeLocal[i],heelLocal[i]).applyQuaternion(rot)
+            axis.set(-axis.z,0,axis.x).normalize()
+            rot.premultiply(roll.setFromAxisAngle(axis,angle))
+            plane()
+         }
+         const top=Math.max(heel,fore)
+         if(!Number.isFinite(top))return
+         landing.y+=h+T.MathUtils.clamp(top+.000033,-.004,.004)
+         foot.getWorldPosition(aim).lerp(landing,influence)
+         knee.getWorldPosition(bends).sub(hip.getWorldPosition(tx))
+         reach(hip,knee,foot,aim,bends)
+         foot.quaternion.copy(knee.getWorldQuaternion(inv).invert().multiply(rot))
+         foot.updateMatrixWorld(true)
+       }
+    }
+ })
+ function primary(t:number){
+   const s=t%motion.seconds;tNow=s
+   segment=s<1.6?'lift':s<6.5?'walk':s<8.18?'place':s<9.52?'turn':s<11.1?'sit':s<23.3?'seated':s<25?'rise':'return'
+   const index=Math.floor(s*motion.fps),k=s*motion.fps-index
+   const [pa,ra,held]=motion.lantern[index],[pb,rb]=motion.lantern[index+1]
+   fitSole.forEach(x=>x.restore())
+   act.move(s);actor.updateMatrixWorld(true)
+   // Use the pad, not the last joint, for the narrow contact shadow.
+   // Blender's exported longitudinal bone direction is local +Y.
+   const padOffset=[0,.0122,.0129,.0132,.0129,.0097]
+   pads.forEach((part,i)=>padsPos[i].set(0,padOffset[i%6],0).applyMatrix4(part.matrixWorld))
+   for(const {pad,at,ref}of lapAnchors)ref.w=1.-T.MathUtils.smoothstep(at.distanceTo(padsPos[pad]),.0035,.028)
+   bowl.position.fromArray(motion.bowl[index][0]).lerp(V().fromArray(motion.bowl[index+1][0]),k);bowl.position.y+=stage
+   
+   lamp.position.fromArray(pa).lerp(V().fromArray(pb),k);lamp.position.y+=stage-.532
+   lamp.rotation.y=held>.32?T.MathUtils.lerp(ra,rb,k):Math.PI/2
+   feet.forEach((n,i)=>{
+     n.getWorldPosition(feetPos[i])
+     const goal=V().fromArray(motion.checks[index][i+2]).lerp(V().fromArray(motion.checks[index+1][i+2]),k)
+     goal.y+=stage;maxGap=Math.max(maxGap,feetPos[i].distanceTo(goal))
+     const step0=motion.footPhase[index][i],step1=motion.footPhase[index+1][i]
+     fitSole[i].project(goal,T.MathUtils.lerp(step0[0],step1[0],k),T.MathUtils.lerp(step0[1],step1[1],k))
+     // The shoe is rigid from the outsole to the lip. Transport two
+     // support points by the actual foot rotation for the contact shadow.
+     const mat=n.matrixWorld
+     toes[i].copy(toeLocal[i]).applyMatrix4(mat)
+     feetPos[i].copy(heelLocal[i]).applyMatrix4(mat)
+   })
+   grip.copy(lamp.position);grip.y+=.532
+ }
+ // Sample exported skinning in the same scene as the hands. Keep the
+ // supporting and swinging parts of the gait separate. Track each sole in
+ // world space for the whole stance, not only neighbouring frames.
+ function soles(){
+   let found:T.SkinnedMesh|undefined
+   actor.traverse(o=>{if(o instanceof T.SkinnedMesh&&o.material.name==='Worked sole')found=o})
+   if(!found||pavements.length<2)throw Error('floor or shoe geometry missing')
+   const sole=found as T.SkinnedMesh,att=sole.geometry.getAttribute('position')
+   const phases=feet.map((_,side)=>{
+     const probes:{index:number,previous:T.Vector3,last:T.Vector3,fore:boolean}[]=[]
+     for(let j=0;j<att.count;j++){
+       const front=att.getZ(j)
+       if(Number(att.getX(j)<0)!==side||att.getY(j)>-.0095||front>.002&&front<.093)continue
+       probes.push({index:j,previous:V(),last:V(),fore:front>.09})
+     }
+     if(probes.length<12)throw Error('outsole probes')
+     return {probes,planted:false,stable:false,report:{probes:probes.length,stances:0,support:0,swing:0,flat:0,heel:0,toe:0,rollMotion:0,peakFlatAt:0,largestAt:0,checked:0,lowest:Infinity,lowestAt:0,largest:0,foreLift:-Infinity,heelLift:-Infinity,travel:0,air:0,unpaired:0}}
+   })
+   const last=tNow,pts=V()
+   try{
+     for(let f=0;f<motion.seconds*60;f++){
+       const t=f/60;primary(t)
+       for(let side=0;side<2;side++){
+         const a=phases[side],s=a.report
+         const planted=stance[side],flat=planted&&Math.abs(rock[side])<.00001
+         if(planted&&!a.planted)s.stances++
+         let heel=Infinity,fore=Infinity,roll=0
+         for(const pt of a.probes){
+           sole.getVertexPosition(pt.index,pts).applyMatrix4(sole.matrixWorld)
+           if(flat){
+             if(!a.stable)pt.previous.copy(pts)
+             const d=1000*pt.previous.distanceTo(pts)
+             if(d>s.travel){s.travel=d;s.peakFlatAt=t}
+           }
+           const shift=1000*Math.hypot(pts.x-pt.last.x,pts.z-pt.last.z)
+           pt.last.copy(pts)
+           const slab=pavements.find(b=>pts.x>b.min.x&&pts.x<b.max.x&&pts.z>b.min.z&&pts.z<b.max.z)
+           if(!slab)continue
+           const gap=(pts.y-slab.max.y)*1000
+           if(gap<Math.min(heel,fore))roll=shift
+           s.checked++
+           if(pt.fore)fore=Math.min(fore,gap);else heel=Math.min(heel,gap)
+         }
+         const near=Math.min(heel,fore)
+         if(!Number.isFinite(near))throw Error('no paving below foot '+side+' '+t)
+         if(near<s.lowest){s.lowest=near;s.lowestAt=t}
+         if(planted){
+           s.support++
+           if(Math.abs(near)>s.largest){s.largest=Math.abs(near);s.largestAt=t}
+           if(!Number.isFinite(heel)||!Number.isFinite(fore))s.unpaired++
+           if(flat){
+              s.flat++
+              if(Number.isFinite(heel))s.heelLift=Math.max(s.heelLift,heel)
+              if(Number.isFinite(fore))s.foreLift=Math.max(s.foreLift,fore)
+           }else{
+              if(rock[side]<0)s.heel++;else s.toe++
+           }
+           if(a.planted&&(!flat||!a.stable))s.rollMotion=Math.max(s.rollMotion,roll)
+         }else{
+           s.swing++
+           s.air=Math.max(s.air,near)
+         }
+         a.planted=planted;a.stable=flat
+       }
+     }
+   }finally{primary(last)}
+   return {hz:60,units:'mm',pavers:pavements.length,method:'skinned heel and forefoot vertices to the flat tops of identified pavers. No claims for eased edges or mortar. Travel measures the largest 3D displacement of a probe per flat stance. rollMotion measures the peak horizontal frame displacement of the lowest valid point while rolling, a different quantity.',sides:phases.map(a=>a.report)}
+ }
+ // Inspect actual morphed, skinned positions, including half-frames.
+ // A matching hand bone and prop pivot alone cannot demonstrate contact.
+ // Measure the exported pupil centres after animation and skinning.
+ // Vertices are interpolated at the centre of the dark patch in the texture,
+ // independently of the motion solver. glTF reverses Blender's V coordinate.
+ function eyeContact(){
+   const spec=motion.attention
+   if(!spec?.times?.length)return null
+   const meshes:T.SkinnedMesh[]=[]
+   actor.traverse(o=>{if(o instanceof T.SkinnedMesh&&o.material.name==='Eyes')meshes.push(o)})
+   if(meshes.length!==1)throw Error('ambiguous iris geometry')
+   const eye=meshes[0],geo=eye.geometry,uv=geo.getAttribute('uv'),ind=geo.index
+   const n=ind?.count??uv.count
+   function locate(side:string){
+     const pivot=actor.getObjectByName('Look_'+side)
+     if(!pivot)throw Error('missing pupil pivot '+side)
+     const [s,t]=spec.pupilUV[side],q=V(s,1-t,0)
+     for(let i=0;i<n;i+=3){
+       const ids=[0,1,2].map(j=>ind?ind.getX(i+j):i+j)
+       const [a,b,c]=ids.map(j=>V(uv.getX(j),uv.getY(j),0))
+       const weight=T.Triangle.getBarycoord(q,a,b,c,V())
+       if(!weight||Math.min(weight.x,weight.y,weight.z)<-.00002)continue
+       const weights=weight.toArray(),pos=V(),v=V(),o=V()
+       return (target:T.Vector3)=>{
+          pos.set(0,0,0)
+          ids.forEach((index,j)=>pos.addScaledVector(eye.getVertexPosition(index,v),weights[j]))
+          pivot.getWorldPosition(o)
+          pos.applyMatrix4(eye.matrixWorld).sub(o)
+          if(!(pos.length()>.011&&pos.length()<.017))throw Error('wrong eye or texture orientation')
+          const dir=v.copy(target).sub(o),angle=pos.angleTo(dir)
+          return [angle*180/Math.PI,Math.sin(angle)*dir.length()*1000,pos.length()*1000]
+       }
+     }
+     throw Error('pupil not found on iris '+side)
+   }
+   const probes=['l','r'].map(locate)
+   const restore=tNow
+   const trials=[]
+   try{
+     for(const entry of spec.times){
+       const start=Math.max(0,entry.head[1],entry.eyes[1]),end=Math.min(motion.seconds,entry.head[2],entry.eyes[2])
+       const frames:number[][]=[]
+       for(let i=Math.ceil(start*60);i<=Math.floor(end*60);i++){
+          const time=i/60
+          primary(time)
+          const target=entry.target==='bowl'?bowl.position.clone().add(V(0,spec.cupRise,0)):grip
+          frames.push([time,...probes.flatMap(check=>check(target))])
+       }
+       if(!frames.length)throw Error('empty fixation')
+       const angles=frames.flatMap(f=>[f[1],f[4]]).sort((a,b)=>a-b)
+       const maxDegrees=angles.at(-1)!,maxMM=Math.max(...frames.flatMap(f=>[f[2],f[5]]))
+       trials.push({target:entry.target,start,end,count:frames.length,medianDegrees:angles[angles.length/2],maxDegrees,maxMM,
+         worstAt:frames.find(f=>f[1]===maxDegrees||f[4]===maxDegrees)?.[0],frames})
+     }
+   }finally{primary(restore)}
+   return {hz:60,trials,pupilUV:spec.pupilUV,units:'seconds, left degrees / miss mm / radius mm, right degrees / miss mm / radius mm',
+     method:'skin at barycentric pupil UV, from eyeball pivot towards handle or centre above cup base during simultaneous full tracking only. Includes blinks. Optical proxy, no visibility claim.'}
+ }
+ // Independently check the exported fingers in the renderer. Use actual
+ // morph and skin weights and a box broad phase, not distances to joints.
+ function fingerRest(body:T.SkinnedMesh,times:number[],strict=true){
+   const w=body.geometry.getAttribute('skinWeight'),idx=body.geometry.getAttribute('skinIndex')
+   const legs:T.SkinnedMesh[]=[]
+   actor.traverse(o=>{if(o instanceof T.SkinnedMesh&&o.material.name==='Charcoal twill')legs.push(o)})
+   if(legs.length!==2)throw Error('missing trouser panels')
+   const set=new Map<string,number[]>()
+   for(let n=0;n<idx.count;n++){
+     let i=0
+     for(let j=1;j<4;j++)if(w.getComponent(n,j)>w.getComponent(n,i))i=j
+     const id=body.skeleton.bones[idx.getComponent(n,i)].name
+     if(!/^(index|middle|ring|pinky|thumb)_03_[lr]$/.test(id))continue
+     if(!set.has(id))set.set(id,[])
+     set.get(id)!.push(n)
+   }
+   if(set.size!==10||Array.from(set.values()).some(ids=>ids.length<200))throw Error('incomplete distal samples')
+   const groups=Array.from(set,([id,ids])=>({id,ids,pts:ids.map(()=>V()),box:new T.Box3(),pad:pads.findIndex(b=>b.name===id)}))
+   const dst=V(),hit=V(),norm=V(),tri=new T.Triangle(),bounds=new T.Box3()
+   const library=legs.map(o=>({o,points:Array.from({length:o.geometry.getAttribute('position').count},()=>V())}))
+   const last=tNow,frames=[]
+   try{
+     for(const t of times){
+       primary(t)
+       for(const {o,points}of library)for(let i=0;i<points.length;i++){
+         o.getVertexPosition(i,points[i]).applyMatrix4(o.matrixWorld)
+       }
+       const results=[]
+       for(const {id,ids,pts,box,pad}of groups){
+         for(let i=0;i<ids.length;i++)body.getVertexPosition(ids[i],pts[i]).applyMatrix4(body.matrixWorld)
+         box.setFromPoints(pts).expandByScalar(.017)
+         let gap=.017,probe=Infinity,checked=0,minAbs=Infinity
+         let closest=V(),target=V()
+         for(const {o,points} of library){
+           const index=o.geometry.index
+           const n=index?.count||points.length
+           for(let k=0;k<n;k+=3){
+             const a=points[index?index.getX(k):k],b=points[index?index.getX(k+1):k+1],c=points[index?index.getX(k+2):k+2]
+             bounds.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c)
+             if(!bounds.intersectsBox(box))continue
+             tri.set(a,b,c)
+             tri.getNormal(norm)
+             if(norm.lengthSq()<.99)continue
+             checked++
+             for(const p of pts){
+               if(bounds.distanceToPoint(p)>minAbs)continue
+               tri.closestPointToPoint(p,hit)
+               dst.subVectors(p,hit)
+               const r=dst.length()
+               if(r<minAbs){
+                 minAbs=r;gap=dst.dot(norm)<0?-r:r
+                 closest.copy(p);target.copy(hit)
+               }
+             }
+             tri.closestPointToPoint(padsPos[pad],hit)
+             probe=Math.min(probe,padsPos[pad].distanceTo(hit))
+           }
+         }
+         if(!(minAbs<.017)||pad<0||!Number.isFinite(probe)){
+            if(strict)throw Error('finger outside the expected surface neighbourhood '+id)
+            continue
+          }
+          if(!strict){
+            const ref=lapPoints[lapAnchors.length]
+            ref.set(target.x,target.y,target.z,0)
+            lapAnchors.push({pad,at:padsPos[pad].clone(),ref})
+          }
+         results.push({id,gap:gap*1000,distance:minAbs*1000,shadeAxis:probe*1000,offset:closest.distanceTo(padsPos[pad])*1000,tip:closest.toArray(),cloth:target.toArray(),checked,vertices:pts.length})
+       }
+       frames.push({t,results})
+     }
+   }finally{primary(last)}
+   return {frames,units:'time s, tip/cloth XYZ m, distances mm',method:'Closest absolute distance between a distal vertex (highest weight) and either trouser surface in a 17 mm neighbourhood. Sign uses the corresponding triangle normal. This is not a penetration bound. Independent signed tests are performed on source frames.'}
+ }
+ function contacts(restTimes:number[]=[]){
+   let surface:T.SkinnedMesh|undefined
+   actor.traverse(o=>{if(o instanceof T.SkinnedMesh&&o.material.name.startsWith('Skin'))surface=o})
+   if(!surface)throw Error('no animated hand mesh')
+   const body=surface as T.SkinnedMesh,pos=body.geometry.getAttribute('position')
+   const indices:number[][]=[[],[]]
+   for(let n=0;n<pos.count;n++){
+      const x=pos.getX(n)
+      if(Math.abs(x)>.302&&pos.getY(n)<1.34)indices[x<0?0:1].push(n)
+   }
+   const init=()=>({worst:Infinity,worstAt:0,widest:-Infinity,widestAt:0,held:0,observed:0})
+   const rod=init(),cup=init()
+   const rim=[[0,.51],[.086,.53],[.134,.48],[.209,.69],[.45,.874],[.783,.962],[.89,1],[.931,.989]]
+   const outline=(y:number)=>{
+     let i=1
+     while(i<rim.length-1&&rim[i][0]<y)i++
+     const [a,r]=rim[i-1],[b,s]=rim[i]
+     return .062*T.MathUtils.lerp(r,s,T.MathUtils.clamp((y-a)/(b-a),0,1))
+   }
+   const sample=(record:ReturnType<typeof init>,t:number,dist:number,held:boolean)=>{
+     record.observed++
+     if(dist<record.worst){record.worst=dist;record.worstAt=t}
+     if(!held)return
+     record.held++
+     if(dist>record.widest){record.widest=dist;record.widestAt=t}
+   }
+   const p=V()
+   const restore=tNow
+   try{
+     for(let n=0;n<motion.seconds*60;n++){
+       const t=n/60
+       const tea=t>10.9&&t<17.8
+       if(!tea&&t>8.85&&t<25.85||t>38.56)continue
+       primary(t)
+       const x=Math.cos(lamp.rotation.y),z=-Math.sin(lamp.rotation.y)
+       let d=Infinity
+       for(const j of indices[tea?1:0]){
+         body.getVertexPosition(j,p)
+         p.applyMatrix4(body.matrixWorld).sub(tea?bowl.position:grip)
+         if(tea){
+            const outside=Math.max(Math.hypot(p.x,p.z)-outline(p.y/.062),p.y-.057722,-p.y)
+            d=Math.min(d,outside)
+         }else{
+            const outside=Math.max(Math.hypot(p.x*z-p.z*x,p.y)-.0083,Math.abs(p.x*x+p.z*z)-.092)
+            d=Math.min(d,outside)
+         }
+       }
+       const i=Math.floor(t*motion.fps)
+       const held=tea?motion.bowl[i][1]>.045:motion.lantern[i][2]>.999
+       sample(tea?cup:rod,t,d*1000,held)
+     }
+   }finally{primary(restore)}
+   return {hz:60,units:'mm',method:'vertex clearance to cylinder and closed cup profile, no triangle intersection claim',vertices:indices.map(v=>v.length),rod,cup,gaze:eyeContact(),soles:soles(),lap:fingerRest(body,restTimes)}
+ }
+ function tick(t:number,count:number,seek:boolean){
+   patrons.forEach(p=>p.tick(t,count,seek))
+   primary(t)
+   pilot.move(20.91)
+   links.forEach((n,i)=>n.quaternion.copy(baseRotations[i]))
+   rower.updateMatrixWorld(true)
+   const hq=hull.getWorldQuaternion(new T.Quaternion())
+   // Heel centre is above the floorboards. Keep the toes inboard even at the extremes of the roll.
+   footGap=0
+   for(const [i,[a,e,h]]of legs.entries()){
+      const q=h.getWorldQuaternion(new T.Quaternion())
+      const landing=hull.localToWorld(V(i?1.297:1.57,i?.169:.185,-.136))
+      reach(a,e,h,landing,V(i?-.22:.21,.12,-1).applyQuaternion(hq))
+      h.quaternion.copy(e.getWorldQuaternion(new T.Quaternion()).invert().multiply(q));h.updateMatrixWorld(true)
+      footGap=Math.max(footGap,h.getWorldPosition(V()).distanceTo(landing))
+   }
+   const catchPoint=scull.localToWorld(V(-.684,0,0))
+   const exert=T.MathUtils.clamp(1.-(hull.worldToLocal(catchPoint).z+.49)/.198,0,1)
+   const roll=-.124-.559*exert
+   const xAxis=V(1,0,0).applyQuaternion(hq),yAxis=V(0,1,0).applyQuaternion(hq)
+   // Drive the lateral weight transfer from the handle on the rising
+   // stroke, independently of the camera, time of day and hull roll.
+   // Above, worldToLocal has placed catchPoint in the boat frame.
+   const bowDrift=T.MathUtils.smoothstep(catchPoint.y,.785,1.04)
+   const zAxis=V(0,0,1).applyQuaternion(hq)
+   rotateWorld(spine[0],new T.Quaternion().setFromAxisAngle(xAxis,roll*.55))
+   rotateWorld(spine[1],new T.Quaternion().setFromAxisAngle(xAxis,roll*.291))
+   rotateWorld(spine[2],new T.Quaternion().setFromAxisAngle(xAxis,roll*.159))
+   rotateWorld(spine[3],new T.Quaternion().setFromAxisAngle(xAxis,-roll*.688))
+   rotateWorld(spine[4],new T.Quaternion().setFromAxisAngle(yAxis,-.27+.173*Math.sin(t*.63)))
+   // The left hand draws the oar high. Turn across the body and
+   // counterturn the neck so the sleeve passes clear of chin and hat.
+   rotateWorld(spine[0],new T.Quaternion().setFromAxisAngle(zAxis,-.14*bowDrift))
+   rotateWorld(spine[0],new T.Quaternion().setFromAxisAngle(yAxis,-.21*bowDrift))
+   rotateWorld(spine[3],new T.Quaternion().setFromAxisAngle(yAxis,.1701*bowDrift))
+   rotateWorld(spine[1],new T.Quaternion().setFromAxisAngle(xAxis,.114*bowDrift))
+   const lift=.017*Math.cos(t*2.3)
+   conical.position.copy(hull.worldToLocal(skull.getWorldPosition(V()))).add(V(.009,.111,.022))
+   conical.rotation.set(.272+lift+.176*exert,0,-.115-.104*exert)
+   ferryGap=wristGap=penetration=0
+   const axisX=V(1,0,0).applyQuaternion(scull.getWorldQuaternion(new T.Quaternion()))
+   const z=axisX.clone().cross(V(0,1,0).applyQuaternion(hq)).normalize()
+   const up=z.clone().cross(axisX)
+   for(const [i,chain] of arms.entries()){
+     const grip=scull.localToWorld(V(i?-.714:-.466,0,0))
+     const result=toolGrip(chain,fingers[i],grip,axisX,up,z,i,.024,binding[i],i?bowDrift:0)
+     ferryGap=Math.max(ferryGap,result.error)
+     penetration=Math.max(penetration,result.penetration)
+     wristGap=Math.max(wristGap,result.wrist)
+   }
+   hatClearance=brim()
+   bodyBounds();pilotBounds()
+ }
+ function crew(position:(t:number)=>void){
+   const parts:T.SkinnedMesh[]=[]
+   rower.traverse(o=>{if(o instanceof T.SkinnedMesh)parts.push(o)})
+   const hand=parts.find(o=>(o.material as T.Material).name.startsWith('Skin'))!
+   const hair=parts.find(o=>(o.material as T.Material).name==='Hair')!
+   const rest=hand.geometry.getAttribute('position')
+   const idx=hand.geometry.getAttribute('skinIndex'),w=hand.geometry.getAttribute('skinWeight')
+   const groups=new Map<string,number[]>()
+   for(let n=0;n<rest.count;n++){
+     if(Math.abs(rest.getX(n))<.302||rest.getY(n)>1.34)continue
+     let slot=0
+     for(let m=1;m<4;m++)if(w.getComponent(n,m)>w.getComponent(n,slot))slot=m
+     const id=hand.skeleton.bones[idx.getComponent(n,slot)].name
+     if(!groups.has(id))groups.set(id,[])
+     groups.get(id)!.push(n)
+   }
+   const frames:Record<string,number[]>={}
+   const p=V(),M=new T.Matrix4()
+   const sample=(name:string,v:number,t:number)=>{
+     if(!Number.isFinite(v))throw Error('invalid measured clearance')
+     const a=frames[name]||(frames[name]=[999,0,-999,0])
+     if(v*1000<a[0]){a[0]=v*1000;a[1]=t}
+     if(v*1000>a[2]){a[2]=v*1000;a[3]=t}
+   }
+   // Support of the selected skinned vertices, in the oar's rigid frame.
+   // A positive gap along any axis separates all convex combinations,
+   // including every triangle whose three vertices are in the selection.
+   const headIds:number[]=[]
+   for(let j=0;j<rest.count;j++)if(rest.getY(j)>1.394&&Math.abs(rest.getX(j))<.126)headIds.push(j)
+   const head=headIds.map(()=>V()),arms=['r','l'].map(side=>[...groups].filter(([key])=>key.endsWith('_'+side)).flatMap(a=>a[1]))
+   const armPos=arms.map(ids=>ids.map(()=>V()))
+   if(Math.min(head.length,...arms.map(a=>a.length))<100)throw Error('missing pilot contact vertices')
+   const axis=V(),support=V(),diff=V(),delta=V()
+   function separation(other?:T.Vector3[],shape=head){
+     // Minimise a point of the Minkowski difference. Keep the best verified
+     // supporting plane bound even if iteration stops short of the optimum.
+     diff.subVectors(shape[0],other?.[0]??V())
+     let lower=-Infinity
+     for(let k=0;k<19;k++){
+       if(diff.lengthSq()<1e-16)break
+       axis.copy(diff).normalize()
+       let near=Infinity,far=-Infinity
+       for(const v of shape){const h=axis.dot(v);if(h<near){near=h;support.copy(v)}}
+       if(other){
+         let extreme=other[0]
+         for(const v of other){const h=axis.dot(v);if(h>far){far=h;extreme=v}}
+         support.sub(extreme)
+       }else{
+         // Blade, pin ball, shaft, grip and lashings. Upper bound in metres.
+         const radial=.080/Math.max(1e-12,Math.hypot(axis.y,axis.z))
+         support.sub(delta.set(axis.x>0?1.566:-.864,axis.y*radial,axis.z*radial))
+       }
+       const bound=axis.dot(support)
+       lower=Math.max(lower,bound)
+       if(diff.length()-lower<.00006)break
+       delta.subVectors(support,diff)
+       const alpha=T.MathUtils.clamp(-diff.dot(delta)/Math.max(1e-16,delta.lengthSq()),0,1)
+       diff.addScaledVector(delta,alpha)
+     }
+     return lower
+   }
+   // Outer sleeves include the hem, piping and both rows of cuff stitches.
+   const upperParts=parts.filter(o=>['Boat jacket','Indigo binding','Oat linen'].includes((o.material as T.Material).name))
+   const bounds=[-1,1].map(s=>upperParts.map(o=>{
+     const p=o.geometry.getAttribute('position')
+     const ids:number[]=[]
+     for(let k=0;k<p.count;k++)if(p.getX(k)*s>=.25)ids.push(k)
+     return {o,ids,points:ids.map(()=>V())}
+   }).filter(g=>g.ids.length))
+   const sleeves=bounds.map(groups=>groups.flatMap(q=>q.points))
+   const canopy:T.Vector3[]=[]
+   conical.updateMatrixWorld(true)
+   const cap=new T.Matrix4().copy(conical.matrixWorld).invert()
+   conical.traverse(o=>{
+     if(!(o instanceof T.Mesh))return
+     const att=o.geometry.getAttribute('position')
+     const local=cap.clone().multiply(o.matrixWorld)
+     for(let n=0;n<att.count;n++)canopy.push(V().fromBufferAttribute(att,n).applyMatrix4(local))
+   })
+   const shade=canopy.map(()=>V()),drape=new T.Matrix4(),shadeM=new T.Matrix4()
+   const inverse=new T.Matrix4()
+   function protectFace(t:number){
+     inverse.copy(scull.matrixWorld).invert()
+     shadeM.multiplyMatrices(inverse,conical.matrixWorld)
+     for(let n=0;n<canopy.length;n++)shade[n].copy(canopy[n]).applyMatrix4(shadeM)
+     for(let n=0;n<headIds.length;n++)hand.getVertexPosition(headIds[n],head[n]).applyMatrix4(M)
+     sample('head-shaft',separation(),t)
+     for(let side=0;side<2;side++){
+       const ids=arms[side],points=armPos[side]
+       for(let n=0;n<ids.length;n++)hand.getVertexPosition(ids[n],points[n]).applyMatrix4(M)
+       sample(side?'head-left':'head-right',separation(points),t)
+       for(const g of bounds[side]){
+         drape.multiplyMatrices(inverse,g.o.matrixWorld)
+         for(let n=0;n<g.ids.length;n++)g.o.getVertexPosition(g.ids[n],g.points[n]).applyMatrix4(drape)
+       }
+       const sleeve=sleeves[side]
+       sample(side?'sleeve-left':'sleeve-right',separation(sleeve),t)
+       sample(side?'crown-left':'crown-right',separation(sleeve,shade),t)
+       sample(side?'finger-left':'finger-right',separation(points,shade),t)
+     }
+   }
+   let envelopeVertices=0
+   const phases=[0,1.28,2.79,4.73,6.512,7.84,8.61,9.54,10.664,11.49,12.711,13.81,14.55,15.75,16.31,17.47,18.219,19.1,21.18,23.03,24.86,27.71,30.08,32.03,37.8]
+   for(const t of phases){
+     position(t)
+     envelopeVertices+=verifyEnvelopes()
+   }
+   const start=17.12,end=start+ctx.config.geometry.boat.oarCycle
+   const samples=new Set([start,end,18.8,18.956,19.114,19.2].filter(t=>t>=start&&t<=end))
+   for(let i=Math.ceil(60*start);i<=Math.floor(60*end);i++)samples.add(i/60)
+   const times=[...samples].sort((a,b)=>a-b)
+   for(const t of times){
+     position(t)
+     M.copy(scull.matrixWorld).invert().multiply(hand.matrixWorld)
+     protectFace(t)
+     for(const [name,list] of groups){
+       let gap=1
+       for(const k of list){
+         hand.getVertexPosition(k,p).applyMatrix4(M)
+         const r=Math.max(.024,.023+.009*(p.x+.851)/1.999)
+         gap=Math.min(gap,Math.max(Math.hypot(p.y,p.z)-r,-.851-p.x,p.x-1.148))
+       }
+       sample(name,gap,t)
+     }
+     M.copy(conical.matrixWorld).invert().multiply(hair.matrixWorld)
+     let roof=1,inner=1,crown=1
+     for(let k=0;k<hair.geometry.attributes.position.count;k++){
+       hair.getVertexPosition(k,p).applyMatrix4(M)
+       const r=Math.hypot(p.x,p.z),s=r/.267
+       const v=.0755-.151*s+.0107*Math.sin(s*Math.PI)-.0049*Math.exp(-s*s*240)-p.y
+       roof=Math.min(roof,v/1.149)
+       inner=Math.min(inner,Math.hypot(r-.0905,.0156-p.y)-.0049,Math.hypot(r-.0932,Math.max(0.,-.001-p.y,p.y-.0156))-.0024)
+       crown=Math.min(crown,.0706-p.y)
+     }
+     sample('hat-hair',roof,t);sample('welt-hair',inner,t);sample('centre',crown,t)
+     sample('arm-hat',hatClearance,t)
+     sample('hand-rig',wristGap,t)
+   }
+   for(const a of Object.values(frames))for(let k=0;k<a.length;k++)a[k]=Number(a[k].toFixed(3))
+   return {steps:times.length,times,envelopeVertices,phases,clearance:{sleeveVertices:sleeves.map(a=>a.length),canopyVertices:canopy.length,skinVertices:[head.length,...arms.map(a=>a.length)],method:'support-plane lower bound. Bind-space y > 1.394 m, abs(x) < .126 m vs both forearms/hands (y <= 1.34 m, abs(x) >= .302 m) separately and a .080 m radius oar envelope, x = [-.864,1.566] in oar coordinates. Also compares head vs sleeve mesh beyond abs(x) >= .25 m in bind space, and hat plus woven welt vs each arm and sleeve separately. At discrete poses only.'},units:'mm,s,mm,s',reading:'min / time / max / time. Skinned vertex to shaft by dominant bone. Nominal inner cone and band to hair cap.',frames}
+ }
+ // Sample the transported cloth at rest once per cast. Subsequent poses
+ // fade the local occlusion independently as each fingertip withdraws.
+ if(Number.isFinite(motion.lapTime))actor.traverse(o=>{
+   if(o instanceof T.SkinnedMesh&&o.material.name.startsWith('Skin'))fingerRest(o,[motion.lapTime],false)
+ })
+ return {tick,contacts,crew,influenceBoxes,lapPoints,pads:padsPos,toes,feet:feetPos,reset(){patrons.forEach(p=>p.clear())},info(){
+    return {pose:segment,t:tNow,visitors:patrons.map(p=>p.info()),root:actor.getObjectByName('pelvis')!.getWorldPosition(V()).toArray(),eyes:face.getWorldPosition(V()).toArray(),
+     bowl:bowl.position.toArray(),middle:touch.getWorldPosition(V()).toArray(),right:hand.getWorldPosition(V()).toArray(),grip:grip.toArray(),feet:feetPos.map(v=>v.toArray()),
+     hatClearance,maxAnkleTrackErrorM:maxGap,rowFingerDistanceM:ferryGap,rowWristErrorM:wristGap,rowFootErrorM:footGap,shaftIntersectionM:penetration,clips:model.animations.map((a:any)=>[a.name,a.duration,a.tracks.length])}
+ },dispose(){
+   act.mixer.uncacheRoot(actor);pilot.mixer.uncacheRoot(rower)
+   for(const {game,guest} of patrons)game.mixer.uncacheRoot(guest)
+   for(const r of [rower,actor,...patrons.map(p=>p.guest)])r.traverse(o=>{if(o instanceof T.SkinnedMesh)o.skeleton.dispose()})
+ }}
+}
+

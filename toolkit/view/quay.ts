@@ -1,0 +1,510 @@
+import {corridor,protectLens} from './nav'
+import {garden} from './garden'
+import {silkPrint,splitBamboo,teaLabel} from './craft'
+import * as T from 'three'
+import {eachMesh,canvasMap,batch,seed} from './core'
+import type {Context,Fx} from './core'
+import {river,animateBoat} from './river'
+import {lighting} from './sun'
+import {contact,footings} from './contact'
+import {cast} from './cast'
+// Original shop inscription. Coordinates carry brush pressure; for labels
+// and the couplet the player uses the embedded OFL face.
+const strokes:number[][][]=[
+ [
+ [19,12,1.7,26,13,6,53,11,3.9,73,8,5.7,81,10,3.1,69,11,1],
+ [14,30,2.4,18,36,7.1,17,62,6.9,14,84,7.4,12,88,1.3],
+ [17,34,1.1,30,32,4.7,68,27,4.6,83,25,6.1,87,28,7.6,84,36,5,83,71,7,82,86,8,78,91,7,64,80,.52],
+ [46,14,5,51,18,8,50,26,5.8,49,57,6.4,48,87,5.2,47,91,.81],
+ [26,41,.9,35,45,6,39,49,5.7,36,51,1.2],
+ [24,60,1.6,33,64,6.1,37,69,6.1,34,70,.8],
+ [57,38,.71,67,42,5.9,70,47,6,67,48,1.2],
+ [57,55,1.3,69,60,6.1,72,65,5.6,69,66,1]
+ ],[
+ [18,9,.96,23,11,4.7,31,17,8,32,21,6,26,21,.41],
+ [9,34,1.22,17,37,5.5,23,42,8.1,23,45,4.55,16,44,.53],
+ [9,71,1.6,16,73,7.1,21,65,7.3,29,52,4.21,38,34,.66],
+ [15,72,3.7,17,78,8.1,17,87,7,14,89,2],
+ [38,23,2,44,24,6.2,68,20,4.5,83,17,6,91,19,5.6,89,21,1.7,75,21,.7],
+ [60,22,4.8,66,26,8.6,64,39,6,63,65,7.7,63,81,8.2,59,89,8.1,42,77,.71]
+ ],[
+ [12,22,1.8,17,23,6.13,41,22,3.51,78,17,5.6,88,18,4.6,85,20,1.22],
+ [30,9,3,35,13,7,35,29,5.6,36,34,1],
+ [63,5,2.4,67,10,7.2,62,21,5,58,29,.95],
+ [46,28,4.4,50,30,7,39,42,6.5,23,53,5.7,7,59,.58],
+ [50,30,1.2,61,39,3.89,76,46,6.5,88,49,8.5,95,50,.81],
+ [24,63,1.18,29,63,6.3,56,59,4,70,57,5.7,75,59,4.4,71,60,.7],
+ [45,46,2,51,50,8.7,50,59,6.7,49,80,7.1,47,91,6.9,36,85,.67],
+ [34,68,3.42,35,71,6.9,26,79,6.8,13,86,.54],
+ [60,69,.85,70,72,5.56,79,79,8.1,78,83,3.41,73,81,.61]
+ ],[
+ [43,4,.8,48,7,6.6,50,12,5.5,49,15,1],
+ [18,15,1.1,19,21,6.1,16,28,6.3,13,29,1.3],
+ [21,19,1.2,37,17,4.43,71,14,3.88,81,13,5.2,86,17,6.46,76,25,.63],
+ [28,30,1.6,36,30,4.5,63,27,3.85,69,26,5.23,72,28,1.1],
+ [49,19,2,50,22,6.43,44,33,5.3,31,46,5.7,16,53,5,5,55,.54],
+ [52,29,1.3,62,38,4.17,73,44,6,87,48,7.7,95,49,.55],
+ [20,36,1.1,26,38,4.62,30,42,4.81,27,42,.7],
+ [77,31,3,77,34,5.1,68,39,.84],
+ [31,47,2,34,52,5.72,34,68,5.17,32,73,1],
+ [33,48,1,50,47,3.59,62,45,4.4,66,48,5.78,64,56,4.47,64,67,5.36,62,70,1],
+ [35,58,.94,42,58,3.96,57,55,3.3,63,55,1],
+ [35,68,1.2,45,67,4.26,61,65,3.77,65,66,1.73],
+ [48,68,3.46,51,72,5.9,50,86,6.4,47,93,5.83,38,86,.73],
+ [32,74,3.07,32,78,6.31,24,84,5.89,13,87,.65],
+ [63,73,1.1,73,77,5.2,81,84,7.46,81,87,3.6,77,86,.65]
+ ]]
+function lettering(c:CanvasRenderingContext2D,i:number,x:number,y:number){
+ c.save();c.translate(x,y);c.scale(2.82,2.46);c.rotate([-.012,.018,-.033,.017][i]);c.translate(-50,-49)
+ const rng=seed(310+i)
+ for(const stroke of strokes[i]){
+   const a=(n:number,j:number)=>stroke[Math.max(0,Math.min(n,stroke.length/3-1))*3+j]
+   for(let k=0;k+1<stroke.length/3;k++){
+     const n=Math.ceil(Math.hypot(a(k+1,0)-a(k,0),a(k+1,1)-a(k,1))*2.7)
+     for(let t=0;t<n;t++){
+       const f=t/n
+       const interp=(j:number)=>{const p=a(k-1,j),q=a(k,j),r=a(k+1,j),s=a(k+2,j)
+         return q+.5*f*((r-p)+f*(2*p-5*q+4*r-s+f*(3*(q-r)+s-p)))}
+       const w=Math.max(.13,interp(2)*(.442+rng()*.061))
+       c.beginPath();c.ellipse(interp(0),interp(1),w,w*.831,-.689,0,2*Math.PI);c.fill()
+     }
+   }
+ }
+ c.restore()
+}
+function typography(vertical:boolean,inscription:string){
+ const W=vertical?384:1810,H=vertical?1612:312
+ const map=canvasMap(W,H,c=>{
+  c.fillStyle=vertical?'#decb98':'#31251c';c.fillRect(0,0,W,H)
+  const ink=vertical?'#30231d':'#f2d098'
+  c.strokeStyle=ink;c.lineWidth=5;c.strokeRect(18,18,W-36,H-36)
+  c.lineWidth=2;c.strokeRect(28,28,W-56,H-56)
+  c.fillStyle=ink;c.textAlign='center';c.textBaseline='middle';c.font='bold '+(vertical?218:210)+'px WorldText'
+    ;[...inscription].forEach((s,i)=>vertical?c.fillText(s,W/2,H*.137+292*i):lettering(c,i,W*.154+i*421,H*.492))
+  c.fillStyle='#aa3c25';c.fillRect(W-111,H-112,57,58);c.fillStyle='#f1d9aa';c.font='bold 42px WorldText';c.fillText('汀',W-83,H-79)
+  let rnd=seed(132)
+  for(let i=0;i<115000;i++){
+   c.fillStyle=rnd()<.54?'#e7cb9133':'#1e231a20';c.fillRect(rnd()*W,rnd()*H,rnd()*4,rnd()*2)
+  }
+ })
+ map.flipY=false;return map
+}
+// The r188 renderer calls the mesh's own frustum test for the main
+// camera, each shadow face, and reflected cameras. Preserve the built-in
+// coarse sphere. Then reject only a disjoint world-space box. This matters
+// for a long shelf or roof whose sphere can cover several lamp cube faces.
+// The editable hierarchy stays intact. Keep skinned/morphed, instanced and
+// vertex-animated materials on their own culling paths.
+function fitStaticBounds(o:T.Mesh){
+ const g=o.geometry
+ if(o instanceof T.InstancedMesh||o instanceof T.SkinnedMesh||o.morphTargetInfluences||Array.isArray(o.material))return
+ if(/fern|silk|selvedge|leav|lichen|reedleaf|damask|linen|bark|willow|foliage/i.test(o.material.name))return
+ if(!g.boundingBox)g.computeBoundingBox()
+ if(!g.boundingBox||g.boundingBox.isEmpty())return
+ const local=g.boundingBox.clone(),box=local.clone()
+ const cached=new T.Matrix4().makeScale(0,0,0)
+ const ordinary=o.intersectsFrustum.bind(o)
+ o.intersectsFrustum=(frustum)=>{
+   if(!ordinary(frustum))return false
+   if(!cached.equals(o.matrixWorld)){
+      cached.copy(o.matrixWorld)
+      box.copy(local).applyMatrix4(cached).expandByScalar(.052)
+   }
+   return frustum.intersectsBox(box)
+ }
+}
+// The colour pass needs its original UVs, material, tangents and stable IDs.
+// In r188 the opaque PCF depth and distance passes only need positions and
+// winding. Reindex the exact triangles into a separate, shadow-only layer.
+// Neither image resolution nor the set of surfaces changes. Keep animated,
+// transparent, cut-out, instanced and custom shadow casters on Three's path.
+function depthCells(ctx:Context,excluded:Set<T.Object3D>){
+ const {world,scene}=ctx
+ const layer=29
+ const lights:T.LightShadow[]=[],points:T.PointLight[]=[]
+ scene.traverse(o=>{
+    if((o instanceof T.PointLight||o instanceof T.DirectionalLight)&&o.castShadow)lights.push(o.shadow)
+    if(o instanceof T.PointLight&&o.castShadow)points.push(o)
+ })
+ if(!lights.length||ctx.renderer.shadowMap.type!==T.PCFShadowMap)return null
+ if(lights.some(s=>s.camera.layers.mask!==1))return null
+ const group=new T.Group()
+ group.name='Static shadow cells'
+ type Cell={v:number[],tri:number[],seen:Map<number,number>,side:T.Side}
+ const blocks=new Map<number,Cell>(),p=new T.Vector3(),a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3()
+ let vertices=0,triangles=0,casters=0
+ const affected:T.Mesh[]=[]
+ world.updateWorldMatrix(true,true)
+ eachMesh(world,o=>{
+   if(!o.castShadow||o instanceof T.InstancedMesh||o instanceof T.SkinnedMesh||o.morphTargetInfluences||!o.layers.isEnabled(0))return
+   for(let u:T.Object3D|null=o;u&&u!==scene;u=u.parent)
+     if(u.userData.dynamic||u.animations.length||excluded.has(u)||!u.visible||u instanceof T.Bone)return
+   const g=o.geometry,m=o.material
+   if(!m.isMeshStandardMaterial||m.transparent||m.alphaTest||m.alphaMap||m.alphaToCoverage||m.displacementMap||m.shadowSide!=null||m.clipShadows||m.wireframe||!m.visible)return
+   if(o.customDepthMaterial||o.customDistanceMaterial||o.matrixWorld.determinant()<=0||g.drawRange.start||g.drawRange.count!==Infinity)return
+   if(/fern|silk|selvedge|leav|lichen|reedleaf|damask|linen|bark|willow|foliage/i.test(m.name))return
+   const pos=g.getAttribute('position'),idx=g.index,count=idx?idx.count:pos.count
+   if(!count||count%3)return
+   // Three's ordinary and distance depth shaders do not use rest attributes.
+   const fetch=(point:T.Vector3,index:number)=>point.fromBufferAttribute(pos,index).applyMatrix4(o.matrixWorld)
+   function emit(cell:Cell,v:T.Vector3,id:number){
+     const source=vertices+id
+     let mapped=cell.seen.get(source)
+     if(mapped===undefined){
+       mapped=cell.v.length/3;cell.seen.set(source,mapped)
+       cell.v.push(v.x,v.y,v.z)
+     }
+     cell.tri.push(mapped)
+   }
+   for(let k=0;k<count;k+=3){
+      const i=idx?idx.getX(k):k,j=idx?idx.getX(k+1):k+1,h=idx?idx.getX(k+2):k+2
+      fetch(a,i);fetch(b,j);fetch(c,h)
+      p.addVectors(a,b).add(c).multiplyScalar(1/3)
+      // Split nearby walls finely for the travelling lamp. On the opposite
+      // bank only the two solar cascades render these opaque structures.
+      const near=p.x>-7.4&&p.x<4.96&&p.z<3.58&&p.z>-3.48
+      const width=near?1.89:6.7
+      const ix=Math.floor((p.x+.897)/width),iz=Math.floor((p.z+1.092)/(near?1.738:width))
+      // Separate the steps, furniture, header and the roof. A single
+      // vertical column can otherwise reach every face of a cube shadow.
+      const slab=!near?0:p.y<.986?1:p.y<2.18?2:p.y<3.299?3:4
+      if(Math.max(Math.abs(ix),Math.abs(iz))>480)throw Error('shadow cell coordinate range')
+      // Keep the few long structural edges out of compact bevel
+      // clusters. One cross-room triangle can enlarge an entire cell.
+      const limit=near?.463:2.0
+      const broad=a.distanceToSquared(b)>limit||a.distanceToSquared(c)>limit||b.distanceToSquared(c)>limit
+      const key=broad?-(m.side+1):((slab*3+m.side)*1024+ix+512)*1024+iz+512
+      let cell=blocks.get(key)
+      if(!cell){cell={v:[],tri:[],seen:new Map(),side:m.side};blocks.set(key,cell)}
+      emit(cell,a,i);emit(cell,b,j);emit(cell,c,h)
+   }
+   affected.push(o);casters++;vertices+=pos.count;triangles+=count/3
+ })
+ if(!casters)return null
+ const colours=new Map<T.Side,T.MeshBasicMaterial>()
+ let submitted=0
+ for(const block of blocks.values()){
+   const geom=new T.BufferGeometry()
+   geom.setAttribute('position',new T.Float32BufferAttribute(block.v,3));geom.setIndex(block.tri)
+   geom.computeBoundingBox();geom.computeBoundingSphere()
+   let mat=colours.get(block.side)
+   if(!mat){mat=new T.MeshBasicMaterial({side:block.side});colours.set(block.side,mat)}
+   const shell=new T.Mesh(geom,mat)
+   shell.layers.set(layer);shell.castShadow=true;shell.name='Opaque depth'
+   shell.matrixAutoUpdate=false
+   fitStaticBounds(shell)
+   const original=shell.intersectsFrustum.bind(shell)
+   const bounds=geom.boundingBox!
+   shell.intersectsFrustum=f=>{
+     // A square cube face's far corners lie outside the photometric
+     // range. The fragment shader applies zero light there.
+     for(const light of points)if(f===light.shadow.getFrustum()){
+       if(bounds.distanceToPoint(light.shadow.camera.position)>light.shadow.camera.far+.06)return false
+       break
+     }
+     return original(f)
+   }
+   group.add(shell);submitted+=geom.index!.count/3
+ }
+ if(submitted!==triangles)throw Error('opaque shadow topology changed')
+ for(const original of affected)original.castShadow=false
+ scene.add(group)
+ for(const light of lights)light.camera.layers.enable(layer)
+ return {casters,triangles,submitted,cells:blocks.size,lights:lights.length}
+}
+// Only solid plaster quads can hide a posed part. An authored name or a
+// box around a window is not sufficient. Verify two coplanar triangles
+// in the source geometry sharing a full diagonal. Never apply the test
+// to a shadow or mirror camera, or to the collision/raycast hierarchy.
+function wallCover(ctx:Context){
+ const {world,cam}=ctx
+ type Patch={x0:number,x1:number,y0:number,y1:number,z:number}
+ const panels:Patch[]=[]
+ const pose=world.matrixWorld.clone()
+ if(!ctx.skipBatch&&!ctx.gray)eachMesh(world,o=>{
+   if(!/^(Plaster infill|Half wall|Rear lime wall)(?:\.\d+)?$/.test(o.userData.worldID||''))return
+   const m=o.material,g=o.geometry,id=g.index,a=g.getAttribute('position')
+   if(m.name!=='plaster'||m.side!==T.DoubleSide||m.transparent||m.opacity!==1||m.alphaMap||m.alphaTest||m.displacementMap||!m.depthWrite||!m.visible||!o.visible||!id||o instanceof T.InstancedMesh||o instanceof T.SkinnedMesh||o.morphTargetInfluences||g.groups.length||g.drawRange.start!==0||g.drawRange.count!==Infinity)return
+   for(let n:T.Object3D|null=o;n;n=n.parent)if(n.userData.dynamic||n.animations?.length||!n.visible)return
+   const vertex=(k:number)=>new T.Vector3().fromBufferAttribute(a,id.getX(k)).applyMatrix4(o.matrixWorld)
+   const halves=new Map<string,number>()
+   for(let i=0;i<id.count;i+=3){
+      const v=[vertex(i),vertex(i+1),vertex(i+2)]
+      const r=new T.Box3().setFromPoints(v),{x:x0,y:y0,z}=r.min,{x:x1,y:y1}=r.max
+      if(r.max.z!==z||x1-x0<.21||y1-y0<.21)continue
+      if(v.some(p=>(p.x!==x0&&p.x!==x1)||(p.y!==y0&&p.y!==y1)))continue
+      const bits=v.reduce((n,p)=>n|1<<((p.x===x1?1:0)+(p.y===y1?2:0)),0)
+      if(![7,11,13,14].includes(bits))continue
+      const key=[x0,x1,y0,y1,z].join('/'),old=halves.get(key)
+      // The shared diagonal is either 0--3 or 1--2 in binary XY order.
+      if(old!==undefined&&((old&bits)===9||(old&bits)===6)){
+        panels.push({x0:x0+.012,x1:x1-.012,y0:y0+.012,y1:y1-.012,z})
+        halves.delete(key)
+      }else halves.set(key,bits)
+   }
+ })
+ const view=new T.Frustum(),pv=new T.Matrix4(),eye=new T.Vector3(),aim=new T.Vector3()
+ let active=false,occluded=0,tested=0
+ function update(){
+   tested=occluded=0
+   active=panels.length>0&&world.matrixWorld.equals(pose)&&world.visible
+   if(!active)return
+   cam.getWorldPosition(eye);cam.getWorldDirection(aim)
+   view.setFromProjectionMatrix(pv.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse))
+ }
+ function hidden(f:T.Frustum,b:T.Box3){
+   if(!active||b.isEmpty())return false
+   for(let i=0;i<6;i++)if(!f.planes[i].equals(view.planes[i]))return false
+   tested++
+   const a=b.min,d=b.max
+   const nearDepth=aim.x*((aim.x>=0?a.x:d.x)-eye.x)+aim.y*((aim.y>=0?a.y:d.y)-eye.y)+aim.z*((aim.z>=0?a.z:d.z)-eye.z)
+   if(nearDepth<=cam.near+.02)return false
+   for(const s of panels){
+     const dz=s.z-eye.z
+     if(dz>=0?a.z<s.z+.014:d.z>s.z-.014)continue
+     // Project the eight corners to the wall from the camera origin.
+     // Convexity covers the interior. Check both depth extrema against
+     // the inset rectangle and fail open if the near plane could clip it.
+     let inside=true
+     for(let k=0;k<2;k++){
+       const t=dz/((k?d.z:a.z)-eye.z)
+       if(!(t>0&&t<1&&t*nearDepth>cam.near+.011&&
+          eye.x+(a.x-eye.x)*t>s.x0&&eye.x+(d.x-eye.x)*t<s.x1&&
+          eye.y+(a.y-eye.y)*t>s.y0&&eye.y+(d.y-eye.y)*t<s.y1)){
+         inside=false;break
+       }
+     }
+     if(inside){occluded++;return true}
+   }
+   return false
+ }
+ return {update,hidden,info:()=>({panels:panels.length,tested,occluded})}
+}
+
+function prepare(ctx:Context){
+ const done=new Set<T.Material>(),glaze:T.MeshStandardMaterial[]=[],lit:T.MeshStandardMaterial[]=[]
+ const gray=new T.MeshStandardMaterial({color:'#acaaa4',roughness:.72,side:T.DoubleSide})
+ const fabrics=new Map<string,T.MeshStandardMaterial>()
+ const silks=new Map<string,T.MeshStandardMaterial>()
+ const prints=new Map<number,T.CanvasTexture>()
+ const scrolls=Array.from({length:6},(_,i)=>new T.MeshStandardMaterial({map:teaLabel(i),roughness:.837}))
+ let idx=0,idxLabel=0
+ eachMesh(ctx.world,o=>{
+   const m=o.material,n=m.name,id=o.userData.worldID||''
+   o.castShadow=!['glow','wick','lampshade','bar','glass'].includes(n);o.receiveShadow=true
+   if(ctx.gray&&n!=='glass'){o.material=gray;return}
+   if(id.startsWith('Tea scroll')){o.material=scrolls[o.userData.seal??(idxLabel++*5)%6];return}
+   if(id.startsWith('Dyers cloth')){
+     let fabric=fabrics.get(n)
+     if(!fabric){
+       fabric=m.clone();fabric.name=n==='linen'?'linenChalk':'linenIndigo'
+       fabric.side=T.DoubleSide;fabrics.set(n,fabric)
+     }
+     o.material=fabric;return
+   }
+   if(id.startsWith('Oiled silk')){
+     const serial=Number(id.split('.')[1]||0)
+     const design=n==='glow'?0:([1,0,2,1,2,1,0][serial]??(serial+Math.floor(serial/3))%3)
+     const key=n+'-'+design,art=n==='glow'?-1:design
+     let cloth=silks.get(key)
+     if(!cloth){
+       cloth=m.clone();silks.set(key,cloth);cloth.name='Shade '+n
+       if(!prints.has(art))prints.set(art,silkPrint(n==='glow',design))
+       cloth.map=prints.get(art)!;cloth.emissiveMap=cloth.map
+       cloth.color.set('#ffebc5');cloth.emissive.set(n==='glow'?'#ffc369':design===1?'#ffb062':design===2?'#ff9353':'#ffa251')
+       cloth.roughness=.814;cloth.side=T.DoubleSide
+       lit.push(cloth)
+     }
+     o.material=cloth;return
+   }
+   if(id.startsWith('Lettering')||id.startsWith('Shop strip')){
+     const v=!!id.startsWith('Shop')
+     const map=typography(v,v?['春水煎新茗','小窗聽雨聲'][idx++]:'雨汀茶寮')
+     map.anisotropy=8
+     const relief=map.clone();relief.colorSpace=T.NoColorSpace;relief.needsUpdate=true
+     o.material=new T.MeshStandardMaterial({map,roughness:v?.794:.48,bumpMap:relief,bumpScale:v?.0002:.0028});return
+   }
+   if(done.has(m))return
+   done.add(m)
+   for(const t of [m.map,m.normalMap,m.roughnessMap,m.metalnessMap,m.aoMap])if(t)t.anisotropy=8
+   if(m.userData.tint){
+    m.color.fromArray(m.userData.tint)
+    if(n==='slate')m.color.set('#b7bcc0')
+    if(n==='cobbles')m.color.set('#a1adb8')
+    if(n==='roof')m.color.set('#60666c')
+    if(n==='lightwood')m.color.set('#ffe8cc').multiplyScalar(2.76)
+    if(n==='beam')m.color.set('#c07f58')
+    if(n==='blackwood')m.color.set('#796158')
+    if(n==='deck')m.color.set('#b8926d')
+    if(n==='plaster')m.color.set('#ffefdd').multiplyScalar(1.68)
+    m.aoMapIntensity=.76
+   }
+   if(n==='glass'){m.opacity=.186;m.side=T.DoubleSide;m.transparent=true;m.depthWrite=false;m.roughness=.16;glaze.push(m)}
+   if(['glow','wick','bar','lampshade','paperDusk','paperEmber'].includes(n))lit.push(m)
+   if(n==='canopy'){const fibre=splitBamboo();m.roughness=.671;m.color.set('#c5b8a7');m.map=fibre.map;m.normalMap=fibre.normal;m.normalScale.set(.71,.71)}
+   if(n==='silk'||n==='fern'||n==='canopy')m.side=T.DoubleSide
+   if(n==='tea'){m.roughness=.124;m.side=T.DoubleSide;m.metalness=0}
+ })
+ return {glaze,lit}
+}
+export function decorate(ctx:Context):Fx{
+ const {scene,config,world,gray}=ctx
+ const get=(name:string)=>{const o=world.getObjectByName(name);if(!o)throw Error('assembly '+name);return o as T.Group}
+ const left=get('ShutterL'),right=get('ShutterR'),ferry=get('Ferry'),scull=get('Scull'),lamp=get('TravelLamp')
+ const gates=[get('LockEast'),get('LockWest')]
+ const finishes=prepare(ctx)
+ const soles=footings(ctx)
+ // Extract footprints before combining surfaces. The top boards include
+ // the narrow side stand. Do not approximate an entire bay by a single box.
+ const walls=[
+   [-7.11,-3.764,-1.395,-1.083],[-2.377,2.513,-1.419,-1.063],[3.93,7,-1.419,-1.063]
+ ]
+ // Isolate the horizontal top of each slab while the transformed vertices
+ // are still available separately. A probe outside the flat face (mortar
+ // or eased edge) is not counted as a contact on the top plane.
+ const pavements:T.Box3[]=[]
+ world.updateWorldMatrix(true,true)
+ eachMesh(world,o=>{
+    if(o.userData.contact!=='floor'||!String(o.userData.worldID).startsWith('Paving stone'))return
+    const p=new T.Vector3(),flat=new T.Box3(),attr=o.geometry.getAttribute('position')
+    let y=-Infinity
+    for(let i=0;i<attr.count;i++)y=Math.max(y,p.fromBufferAttribute(attr,i).applyMatrix4(o.matrixWorld).y)
+    for(let i=0;i<attr.count;i++){
+      p.fromBufferAttribute(attr,i).applyMatrix4(o.matrixWorld)
+      if(Math.abs(p.y-y)<.000003)flat.expandByPoint(p)
+    }
+    if(flat.max.x-flat.min.x>.03&&flat.max.z-flat.min.z>.03)pavements.push(flat)
+ })
+ const blockers=wallCover(ctx)
+ const footprints:Record<string,number>={}
+ const edge=new T.Box3()
+ const [leftEdge,rightEdge,insideEdge,canalEdge]=config.movement.bounds
+ world.updateWorldMatrix(true,true)
+ eachMesh(world,o=>{
+    const label=String(o.userData.worldID||o.name).replace(/\.\d+$/,'')
+    if(!/^(Tongue and groove|Shelf|Glazed stoneware|Column pad|Downspout|Mooring post)$/.test(label))return
+    edge.setFromObject(o,true)
+    const {min,max}=edge
+    if(max.x<leftEdge||min.x>rightEdge||max.z<insideEdge||min.z>canalEdge)return
+    if(walls.some(([a,b,c,d])=>Math.abs(a-min.x)+Math.abs(b-max.x)+Math.abs(c-min.z)+Math.abs(d-max.z)<.0001))return
+    walls.push([min.x,max.x,min.z,max.z])
+    footprints[label]=(footprints[label]||0)+1
+ })
+ if(!ctx.skipBatch){
+   for(const group of [left,right,scull,ferry,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')])batch(group)
+   batch(world,undefined,9.4)
+   eachMesh(world,o=>{
+     for(let n:T.Object3D|null=o;n&&n!==world;n=n.parent)if(n.userData.dynamic||n.animations?.length)return
+     fitStaticBounds(o)
+   })
+ }
+ const grove=garden(ctx,ctx.config.geometry.bankTrees,true)
+ const actors=cast(ctx,ferry,scull,lamp,pavements,blockers.hidden)
+ const lens=protectLens(ctx.cam,[world,ctx.actor.scene,...scene.children.filter(o=>o.name.startsWith('Visitor '))],actors.influenceBoxes)
+ const allowed=(v:T.Vector3)=>clear(v.x,v.z)
+ eachMesh(lamp,o=>{o.castShadow=false})
+ const glow=new T.PointLight('#ffb054',1.52,2.36,1.84);scene.add(glow)
+ glow.castShadow=true;glow.shadow.mapSize.set(384,384);glow.shadow.camera.near=.034;glow.shadow.camera.far=2.45
+ glow.shadow.normalBias=.009;glow.shadow.bias=-.00118
+ // Derive light positions from the mounted objects, including edits to the
+ // original model. Keep source order stable for high / realtime comparisons.
+ const drops=new Map<string,T.Object3D>()
+ world.traverse(o=>{
+   if(/^Pendant(?:\.\d+)?$/.test(o.userData.worldID||''))drops.set(o.userData.worldID,o)
+ })
+ const warm=[1,2,5,0,4,6,3].map(i=>{
+    const base=drops.get(i?'Pendant.'+String(i).padStart(3,'0'):'Pendant')
+    if(!base)throw Error('Missing suspended lantern '+i)
+    const l=new T.PointLight('#ffb56b',1.98,4.38,1.78)
+    base.getWorldPosition(l.position);l.position.y+=.238;scene.add(l);return l
+ })
+ const bow=new T.PointLight('#ffb163',1.45,2.81,1.88);bow.position.set(-2.535,1.06,0);ferry.add(bow)
+ const work=config.stern
+ const stern=work?new T.PointLight(work.color,0,1.61,1.813):null
+ if(stern){stern.position.fromArray(work.position);ferry.add(stern)}
+ const occlusion=contact(ctx)
+ const env=lighting(ctx,occlusion)
+ env.install(scene)
+ const depth=ctx.skipBatch||gray?null:depthCells(ctx,new Set([left,right,ferry,scull,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')]))
+ const water=river(ctx,env.uniforms)
+ const clear=(x:number,z:number)=>!walls.some(([xa,xb,za,zb])=>x>xa-.143&&x<xb+.143&&z>za-.143&&z<zb+.143)
+ let previous=true,angle=1,lastTime=-1,phase=0,wet=0
+ const origin=new T.Vector3()
+ return {
+  tick(t,active,w,quality,h,dt){
+   if(ctx.showcase&&Math.abs(t-lastTime)>.12||lastTime<0)angle=active?1:0
+   if(active!==previous&&ctx.showcase&&dt===0)angle=active?1:0
+   else angle+=((active?1:0)-angle)*(1-Math.exp(-6.3*dt))
+   previous=active;lastTime=t
+   left.rotation.y=-1.18*angle;right.rotation.y=.936*angle
+   grove.update()
+   env.update(t,h,w,quality)
+   const observation=env.flight,live=gray?0:observation.electric
+   const bs=animateBoat(ferry,scull,config.geometry.boat,t);phase=bs.phase
+   for(const [i,gate]of gates.entries()){
+     const [x,a,b]=config.geometry.boat.locks[i]
+     const crossing=ferry.position.x*Math.sign(x)
+     // Only lift as the boat approaches the gate, and close behind the oar.
+     const visible=T.MathUtils.smoothstep(crossing,Math.abs(x)-8.1,Math.abs(x)-4.28)
+     gate.position.y=3.29*visible*(1-T.MathUtils.smoothstep(crossing,a,b))
+   }
+   actors.tick(t,observation.guests,dt>.36)
+   if(ctx.freeLook){
+     lens.refresh()
+     lens.resolve(ctx.cam.position,allowed);ctx.cam.updateMatrixWorld()
+   }
+   glow.position.copy(lamp.position);glow.position.y+=.186
+   origin.copy(glow.position)
+   const e=env.uniforms
+   e.wbPads.value=actors.pads;e.wbLap.value=actors.lapPoints
+   e.wbFootL.value.copy(actors.feet[0]);e.wbFootR.value.copy(actors.feet[1]);e.wbToes.value=actors.toes;e.wbLamp.value.copy(glow.position)
+   glow.intensity=gray?0:(.184+live*.556)*(1+.025*Math.sin(t*11.2)+.012*Math.sin(t*24.1))
+   const spill=live*(.446+.534*observation.warm)+.026
+   warm.forEach((l,i)=>{
+     const inside=i===2||i===4||i===5
+     const level=inside?(.238+.745*observation.warm):1
+     l.intensity=gray?0:inside?level*(.897+(i===2?2.18:i===4?4.85:3.87)*live):1.596*spill
+   })
+   bow.intensity=gray?0:.52+live*2.83
+   if(stern)stern.intensity=gray?0:work.output*(.043+.957*live)*(.991+.014*Math.sin(8.517*t))
+   for(const m of finishes.lit)m.emissiveIntensity=gray?0:m.name==='paperDusk'?.002+live*.094:m.name==='paperEmber'?.007+live*.328:m.name==='Shade glow'?.184+.69*live:m.name==='bar'?.011+.451*live:m.name.startsWith('Shade')?.086+.853*live:.19+.96*live
+   wet=e.wbWet.value
+   blockers.update()
+   occlusion.render(quality==='high')
+   water.tick(t,observation.day,w,quality,observation.sun,observation.light,observation.sky,origin,glow.intensity)
+  },
+  jump(){actors.reset()},
+  corridor(from,to){
+    const y=config.geometry.floor+config.movement.eye
+    const parts=walls.map(r=>[...r])
+    if(from.z<-1.11&&to.z>-1.11){
+      const door=new T.Vector3(from.x<0?-3.057:3.221,y,-1.242)
+      return [...corridor(from,door,parts,y).slice(0,-1),...corridor(door,to,parts,y)]
+    }
+    return corridor(from,to,parts,y)
+  },
+  onFree:lens.refresh,
+  clear(p){lens.refresh();return allowed(p)&&lens.ok(p)},
+  move(from,to){
+   if(!clear(to.x,to.z)){
+    if(clear(from.x,to.z))to.x=from.x
+    else if(clear(to.x,from.z))to.z=from.z
+    else to.copy(from)
+   }
+   const floor=(z:number)=>T.MathUtils.clamp(.96-.16*Math.max(0,(z-1.652)/.34),0,.96)
+   to.y=Math.max(.18+floor(to.z),to.y+floor(to.z)-floor(from.z))
+   if(to.z<-1.18)to.y=Math.min(3.69,to.y)
+   lens.resolve(to,allowed)
+  },
+  contacts(times?:number[]){
+    const grip=actors.contacts(times)
+    const pose=(t:number)=>{
+      animateBoat(ferry,scull,config.geometry.boat,t)
+      actors.tick(t,env.flight.guests,false)
+    }
+    try{return {...grip,pilot:actors.crew(pose)}}finally{pose(Math.max(0,lastTime))}
+  },
+  describe(){return {soles,footprints,depth,blockers:blockers.info(),guard:lens.info(),zones:grove.info(),people:actors.info(),open:env.flight.open,warm:env.flight.warm,traffic:env.flight.guests,lamp:glow.position.toArray(),ferry:ferry.position.toArray(),gates:gates.map(g=>g.position.y),phase,day:env.flight.day,lights:env.flight.electric,wet,angle,water:water.state()}},
+  extraBytes:()=>water.memory()+occlusion.bytes(),dispose(){occlusion.dispose();water.dispose();env.dispose();actors.dispose()}
+ }
+}
