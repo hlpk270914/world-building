@@ -461,6 +461,10 @@ export async function review(j,opts={}){
              return {...p,cue,delaySeconds}
           })
           const pilot=summary.contacts.pilot
+          const sight=pilot.sight
+          assert(sight?.period===c.geometry.boat.period&&sight.samples>=217&&sight.layers>=2,'pilot sight sampling or morph targets missing')
+          assert(sight.peaks===sight.closures&&sight.peaks>0&&sight.open>sight.samples/2,'pilot blink schedule')
+          assert(Number.isFinite(sight.maxError)&&sight.maxError<=.05&&sight.maxAngle>1&&sight.maxAngle<27,'pilot fixation or eye rotation '+JSON.stringify(sight))
           const {pilotDrape}=await import('./garment.mjs')
           pilot.cloth=await pilotDrape(join(stepDir(j,'skin'),'world.glb'),pilot)
           delete pilot.panels

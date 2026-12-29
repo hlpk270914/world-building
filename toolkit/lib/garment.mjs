@@ -415,7 +415,157 @@ function checkMouth(objects){
  }}
 }
 
+// Intersections alone cannot see a missing triangle at a neckline.
+// Weld exported UV splits by rest position, retain only the two actual
+// open edges and follow them in the moving upper torso's coordinates.
+function neckline(o){
+ const body=o.Face_and_hands,coat=o.Tailored_jacket
+ const seam=[]
+ function hem(mesh){
+    const g=mesh.geometry,p=g.getAttribute('position'),idx=g.index.array
+    const lookup=new Map(),pairs=new Map(),point=V(),index=new Int32Array(p.count)
+    index.fill(-1)
+    for(let i=0;i<p.count;i++){
+       point.fromBufferAttribute(p,i)
+       if(Math.abs(point.x)>.17||point.y<1.256||point.y>1.443)continue
+       const k=[point.x,point.y,point.z].map(x=>Math.round(x*1e6)).join(',')
+       if(!lookup.has(k))lookup.set(k,i)
+       index[i]=lookup.get(k)
+    }
+    for(let k=0;k<idx.length;k+=3)for(let n=0;n<3;n++){
+       const a=index[idx[k+n]],b=index[idx[k+(n+1)%3]]
+       if(a<0||b<0||a===b)continue
+       const key=Math.min(a,b)*p.count+Math.max(a,b)
+       if(!pairs.has(key))pairs.set(key,{a,b,count:0})
+       pairs.get(key).count++
+    }
+    const edges=[],ring=new Map()
+    for(let {a,b,count}of pairs.values()){
+       if(count!==1)continue
+       const mid=point.fromBufferAttribute(p,a)
+       if(Math.abs(mid.x)>.118||mid.y<1.277||mid.y>1.402)continue
+       edges.push([a,b])
+       for(let i of [a,b])ring.set(i,1+(ring.get(i)||0))
+    }
+    const lengths=[...ring.values()]
+    assert(lengths.length>=36&&lengths.every(x=>x===2),'open or missing neck seam '+mesh.name)
+    const visited=new Set(),queue=[...ring.keys()].slice(0,1)
+    while(queue.length){
+       const a=queue.pop()
+       if(visited.has(a))continue
+       visited.add(a)
+       for(let [i,j]of edges)if(i===a||j===a)queue.push(i===a?j:i)
+    }
+    assert(visited.size===ring.size,'separate openings on '+mesh.name)
+    if(mesh===coat)seam.push(...edges)
+    return [...ring.keys()]
+ }
+ const at=V(),pose=new T.Matrix4(),sk=body.skeleton
+ const anchor=sk.bones.findIndex(b=>b.name==='spine_03')
+ assert(anchor>=0,'missing thoracic anchor')
+ const lower=hem(body),upper=hem(coat)
+  // Test the exposed boundary and edge midpoints against both layers.
+  // All three garment rings have one rigid thoracic parent. This test
+  // measures the material sandwich at bind time, not cloth simulation.
+  function facing(){
+    const point=(o,i)=>V().fromBufferAttribute(o.geometry.attributes.position,i)
+    const g=o.Raised_collar
+    function rigid(m,i){
+      const a=m.geometry.attributes
+      let share=0
+      for(let j=0;j<4;j++){
+        const joint=a.skinIndex.getComponent(i,j)
+        if(m.skeleton.bones[joint]?.name==='spine_03')share+=a.skinWeight.getComponent(i,j)
+      }
+      assert(Math.abs(share-1)<.0001,'seam must follow thoracic anchor '+m.name)
+    }
+    const toFaces=m=>{
+      const {index}=m.geometry,s=[]
+      for(let i=0;i<m.geometry.attributes.position.count;i++)rigid(m,i)
+      for(let k=0;k<index.count;k+=3){
+         const a=[0,1,2].map(i=>point(m,index.getX(k+i)))
+         if(Math.max(...a.map(p=>p.y))>1.32)s.push(a)
+      }
+      return s
+    }
+    const linen=toFaces(g),tape=toFaces(o.Collar_braid),details=[]
+    for(const [a,b]of seam)for(const u of [0,.5]){
+        rigid(coat,a)
+        const p=point(coat,a).lerp(point(coat,b),u)
+        const start=V(0,p.y,0),direction=p.clone().sub(start).normalize()
+        const ray=new T.Ray(start,direction),hit=V()
+        const collect=faces=>{
+           const radii=[]
+           for(const f of faces){
+              if(ray.intersectTriangle(...f,false,hit))radii.push(start.distanceTo(hit)*1000)
+           }
+           return radii.sort((a,b)=>a-b)
+        }
+        const core=collect(linen),rim=collect(tape),edge=p.distanceTo(start)*1000
+        const inner=core[0],outer=Math.max(core.at(-1)??0,rim.at(-1)??0)
+        assert(core.length>=2&&rim.length,'missing facing at '+p.toArray())
+        details.push({point:p.toArray(),edge,core,rim,clearance:edge-inner,wrap:outer-edge})
+    }
+    // Inspect the panel below its cut, where the binding parts above
+    // the placket. The braided rim alone hides neither side of this slit.
+    const cloth=[],faceResult=[]
+    for(let k=0;k<coat.geometry.index.count;k+=3){
+       const ids=[0,1,2].map(i=>coat.geometry.index.getX(k+i))
+       const coords=ids.map(i=>point(coat,i))
+       if(Math.max(...coords.map(p=>p.y))<1.352||Math.min(...coords.map(p=>p.y))>1.362||Math.max(...coords.map(p=>p.z))<.055)continue
+       cloth.push({ids,coords})
+    }
+    for(let mm=1352;mm<=1362;mm++)for(let deg=4;deg<=22;deg++){
+       const angle=deg*Math.PI/180
+       const start=V(0,mm/1000,0)
+       const ray=new T.Ray(start,V(Math.sin(angle),0,Math.cos(angle))),hit=V()
+       const linenHits=[],coatHits=[]
+       for(const tri of linen)if(ray.intersectTriangle(...tri,false,hit))linenHits.push(hit.distanceTo(start)*1000)
+       for(const {ids,coords} of cloth)if(ray.intersectTriangle(...coords,false,hit)){
+          for(const i of ids)rigid(coat,i)
+          coatHits.push(hit.distanceTo(start)*1000)
+       }
+       assert(linenHits.length>=2&&coatHits.length>0,'missing linen or jacket in slit '+mm+' '+deg)
+       faceResult.push({mm,deg,inside:Math.min(...coatHits)-Math.min(...linenHits),outside:Math.max(...linenHits)-Math.max(...coatHits)})
+    }
+    const side=k=>faceResult.reduce((a,b)=>a[k]<b[k]?a:b)
+    const front={tested:faceResult.length,inside:side('inside'),outside:side('outside'),rejected:faceResult.filter(t=>Math.min(t.inside,t.outside)<.6).length}
+    const range=k=>details.map(r=>r[k])
+    const closest=k=>details.reduce((a,b)=>a[k]<b[k]?a:b)
+    return {front,method:"Static vertex and midpoint samples along the welded jacket cut and a grid through the linen slit at heights 1352–1362 mm in 1 mm increments, 4–22 degrees from +Z towards +X in 1 degree increments. In bind space, signed radial distance to inner linen and outer envelope, along horizontal rays from the torso axis. All probes must follow spine_03. Does not certify full panel clearance.",unit:"mm",cuts:["min","p50","p95","max"],minimum:.6,tested:details.length,inner:closest('clearance'),outer:closest('wrap'),rejected:details.filter(r=>r.clearance<.6||r.wrap<.6).length,clearance:stats(range('clearance')),wrap:stats(range('wrap'))}
+  }
+ let lowest=Infinity
+ const report={skin:lower.length,jacket:upper.length,facing:facing(),poses:0,minimumMM:.5,thin:0}
+ function level(t,mesh,i){
+    if(t===null)at.fromBufferAttribute(mesh.geometry.attributes.position,i)
+    else mesh.getVertexPosition(i,at).applyMatrix4(mesh.matrixWorld).applyMatrix4(pose)
+    return at.y*1000
+ }
+ return {report,add(t){
+    if(t!==null)pose.multiplyMatrices(sk.bones[anchor].matrixWorld,sk.boneInverses[anchor]).invert()
+    let tip=-Infinity,lip=Infinity
+    for(let i of lower)tip=Math.max(tip,level(t,body,i))
+    for(let i of upper)lip=Math.min(lip,level(t,coat,i))
+    const margin=lip-tip
+    assert(Number.isFinite(margin))
+    const sample={t,mm:+margin.toFixed(4),skinTopMM:+tip.toFixed(4),jacketBaseMM:+lip.toFixed(4)}
+    if(t===null)report.rest=sample
+    if(margin<lowest){lowest=margin;report.closest=sample}
+    if(margin<report.minimumMM)report.thin++
+    report.poses++
+ }}
+}
+function requireNeckline(report,n){
+ assert.equal(report.poses,n,'missing seam samples')
+ assert.equal(report.facing.front.tested,209,'incomplete slit probes')
+ assert.equal(report.facing.front.rejected,0,'jacket exposed at the front of the collar '+JSON.stringify(report.facing.front))
+ assert.equal(report.facing.tested,report.jacket*2,'incomplete inner collar probes')
+ assert.equal(report.facing.rejected,0,'jacket protrusion at the collar '+JSON.stringify(report.facing))
+ assert.equal(report.thin,0,'neck edge above the inside overlap '+JSON.stringify(report.closest))
+}
+
 function overlap({objects:o,sample},times,clip){
+ const stand=neckline(o)
  const oral=checkMouth(o)
  const groups=digitGroups(o.Face_and_hands),digits={}
  const grip=gripEvidence(groups,clip),base=anchors(o.Face_and_hands,clip)
@@ -448,6 +598,7 @@ function overlap({objects:o,sample},times,clip){
     const inv=s.bones[pelvis].matrixWorld.clone().multiply(s.boneInverses[pelvis]).invert()
     for(let p of support)set(p,inv,t)
     oral?.add(t)
+    stand.add(t)
     digitTest(groups,t,digits)
     grip.add(t);base.add(t)
     for(let [name,first,targets,sewn]of pairs){
@@ -460,19 +611,20 @@ function overlap({objects:o,sample},times,clip){
     }
  }
  const fingerFaces=Object.fromEntries(groups.flatMap(g=>g.list.map(p=>[p.key,p.keep.length])))
- return {mouth:oral?.report||null,lap:{faces,poses:times.length,unit:'pelvis mm',...results},digits:{triangles:fingerFaces,poses:times.length,unit:'world mm',issues:digits,clearance:grip.result(),anchors:base.result()}}
+ return {neck:stand.report,mouth:oral?.report||null,lap:{faces,poses:times.length,unit:'pelvis mm',...results},digits:{triangles:fingerFaces,poses:times.length,unit:'world mm',issues:digits,clearance:grip.result(),anchors:base.result()}}
 }
 export async function measureGarment(file,clip,rate=clip.fps,stage){
  assert(Number.isInteger(rate)&&rate%clip.fps===0&&rate>=clip.fps&&rate<=120&&clip.seconds>0&&clip.seconds<=120)
  const data=await loadGeometry(file)
  const times=[null,...Array.from({length:Math.round(rate*clip.seconds)+1},(_,i)=>i/rate)]
  const waist=wrap(data,times)
- const {lap,digits,mouth}=overlap(data,times,clip)
+ const {lap,digits,mouth,neck}=overlap(data,times,clip)
  const furniture=stage?await blocking(data,stage.file,clip,stage,times.slice(1)):null
- return {hash:data.source,rest:true,hz:rate,duration:clip.seconds,waist,lap,digits,mouth,furniture}
+ return {hash:data.source,rest:true,hz:rate,duration:clip.seconds,waist,lap,digits,mouth,neck,furniture}
 }
 export function requireGarment(report){
  const {waist:{result:a},lap,digits,furniture}=report
+ requireNeckline(report.neck,lap.poses)
  if(report.mouth){
    assert.equal(report.mouth.checked,lap.poses)
    assert.equal(report.mouth.failures,0,'inner lip contact or open gap '+JSON.stringify(report.mouth.first))

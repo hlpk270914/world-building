@@ -1,4 +1,4 @@
-# World Building · 1.0.2
+# World Building · 1.0.3
 
 本机制作入口是 `node world.mjs`，所有命令在本目录下执行，可从任一带空格或中文的工作区使用。新会话先读 [工作约定](AGENTS.md)、[离线手册](../开始阅读.html) 和 [项目接口](manual/production.html)。
 
@@ -126,14 +126,21 @@ node world.mjs review $run --full
 
 制作工具锁定 Win32 x64。安装清单把每个文件的相对路径与 SHA-256 写成独立字段。调整预设、着色器或命令后再打包应更新版本并重跑验证。保留上一个通过的版本，以便按对应的公开标签和已确认的提交号回退。
 
-## 1.0.2 的实机操作
+## 1.0.3 的复拍项目
+
+- 比较 `check --faults --sequence` 产生的 `garment.json` 和 `review --full` 的 `index.json`。前者的 `neck` 按肩颈坐标测两条边界的纵向搭接，`neck.facing` 沿上衣领缘的每个顶点和边中点核对内外包覆余量，`neck.facing.front` 另查前开衩处的 209 个样点，后者的 `summary.contacts.pilot.sight` 检查整段航程里的瞳孔朝向。先看仰俯、转头和眨眼，再从斜上方看内衬和袖口。降到轻量档再看一遍侧鬓。几何重叠和视轴夹角无法证明镜头里没有穿帮。
+- 用 `review --full --wall -5.7755,2.273,-1.145,2.43,8.773` 检查雨汀的墙面。三档对比木、石、灰墙、金属件与提灯照到的手腕。核实反照率限制只作用于材质，不压暗光源。布面经纬、叠褶、鼻尖、嘴角、眼睑和水中倒影要随运动检查。另换客人看得见的机位，核对窗内外光线。
+- 逐帧导出时，`movie.json` 的 `chroma.checked` 应与总帧数相同。`chroma.peaks` 给出差异最大的 24 个候选帧，`firstReversals` 最多记录最早 24 个发生色差反号的帧。按 `frame` 的零起点编号定位。查看每批逐帧清单的 `chroma` 可找出其余帧，再对源 PNG 运行 `isolatedChroma`。每帧最多列出六个色差峰和一个反号峰。检查原片与 H.264，同一区域来回逐帧观察。具体判据见[画面复核](manual/quality.html)。检测仅作定位，任何自动计数都不等于照片级验收。
+- 切换版本后另建项目或重新构建，保留原配方、机位和原片。请勿直接重用另一份网页的帧清单。中断后运行 `node world.mjs resume $run`，先复核有效帧，再补渲损坏或遗漏部分。
+
+## 1.0.3 的实机操作
 
 单个成品可以直接打开 `finished/<短名>/<版本>/web/index.html`，无需工具链。普通浏览器的选卡由本机环境决定。在已按锁文件准备好的本工作站，若想请求独显，请从 `toolkit` 目录运行下面的命令。示例要求本机已经交付对应版本的茶寮。另一个作品换用实际短名和版本。
 
 ```powershell
-node play.mjs yuting v1.0.2
-node play.mjs yuting v1.0.2 --verify
-node play.mjs yuting v1.0.2 --verify-window
+node play.mjs yuting v1.0.3
+node play.mjs yuting v1.0.3 --verify
+node play.mjs yuting v1.0.3 --verify-window
 ```
 
 启动时核验本地开源 Chromium，使用独立会话断网打开成品，不改系统、浏览器或电源设置。启动窗口显示本次实际显卡。场景窗口关闭后退出。程序仅将手动保存的画面写入工作区的 `captures`。`--verify` 在 1920×1080 的无界面浏览器内检查按键行走和导览。`--verify-window` 使用普通窗口，记录窗口实际画布。看到设备名后再判断是否启用了目标显卡。
@@ -174,7 +181,7 @@ node world.mjs benchmark $run --only clock
 
 临水配方的 `check` 会读回动画与场景网格，按每秒 60 次检查手掌和膝盖、衣领与颈侧、肩袖、腰封和桌凳。坐稳时，独立核对左右裤料至承重板的距离。灯杆、茶盏及杯口的握持由局部间距和实际图像复查。测量不覆盖采样间隙、所有边界接触和脚底的实机微调，改换服装、路面、骨架和家具必须同时更新配方。`benchmark` 在每段实测前后读取 Windows 电源状态，未取得读数就登记为 unknown。
 
-工具链单独更新时先运行 `node world.mjs release-kit --dry-run`。命令使用本地测试远端，不读取授权信息。核对版本、包的 SHA-256 与放行范围，先运行 `node world.mjs package`。只有经明确同意发布工作流的维护者才可在 toolkit 中运行 `.\private\with-key.ps1 -Action release-kit -Run <已核对的主分支完整提交号> -Version v1.0.2`。只新增当前版本的发布 ZIP，快进主分支并新建 `toolkit/v1.0.2`，不上传作品、不传输 LFS、不改写旧标签。操作中断时按同样参数重试。成功后通过匿名 HTTPS 在独立目录校验新标签、父提交和受保护文件。作品归档仍使用单独的双分支流程。
+工具链单独更新时先运行 `node world.mjs release-kit --dry-run`。命令使用本地测试远端，不读取授权信息。核对版本、包的 SHA-256 与放行范围，先运行 `node world.mjs package`。只有经明确同意发布工作流的维护者才可在 toolkit 中运行 `.\private\with-key.ps1 -Action release-kit -Run <已核对的主分支完整提交号> -Version v1.0.3`。只新增当前版本的发布 ZIP，快进主分支并新建 `toolkit/v1.0.3`，不上传作品、不传输 LFS、不改写旧标签。操作中断时按同样参数重试。成功后通过匿名 HTTPS 在独立目录校验新标签、父提交和受保护文件。作品归档仍使用单独的双分支流程。
 
 旧作复原时，归档的 `release.json` 固定兼容的工作流版本和安装包指纹。若 `sameToolkit` 为 false，先从旧标签中核验并解压对应的 `releases/world-toolkit-vX.Y.Z.zip` 到另一个空目录，按该版的说明验证环境。保留现用版本。不得把新版本导出的字节差异宣称为原版复建通过。
 

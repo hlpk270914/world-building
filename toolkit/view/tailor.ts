@@ -1,14 +1,14 @@
 import * as T from 'three'
 import {eachMesh,canvasMap,seed} from './core'
 
-type Model={build:number,temple:number,chin:number,age:number,beard:number,skin:string,hair:string,brow:string}
+type Model={build:number,temple:number,chin:number,age:number,beard:number,skin:string,hair:string,brow:string,cap?:string[]}
 const smooth=T.MathUtils.smoothstep
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
 
 // All four wear the same rig. Refit the rest shape at load so the new
 // outlines, their normals, the depth pass and the cast shadows stay together.
 // The keeper alone is the canonical asset. No resampling of a contact track.
-export function fit(root:T.Object3D,d:Model){
+export function fit(root:T.Object3D,d:Model,gray=false){
  if(!d)return
  const memo=new Map<T.Material,T.MeshStandardMaterial>()
  const scalp=new Set(['Soft black','Warm black','Dormant silver','Sable undercoat','Hair','Guard hairs'])
@@ -60,6 +60,12 @@ export function fit(root:T.Object3D,d:Model){
      q.setXYZ(i,x*width+.011*d.temple*top,
           h-length-sag-.014*top*d.age,
           z+weight+relief-.016*top*d.age)
+     // Gather only the upper locks under a cap. The face and eye
+     // sockets keep their fitted shape, including closure targets.
+     if(strand&&d.cap&&h>1.525){
+       const t=smooth(h,1.525,1.565)
+       q.setXYZ(i,q.getX(i)*(1.-.153*t),q.getY(i)-.0065*t,(q.getZ(i)-.04)*(1.-.119*t)+.04)
+     }
    }
    g.setAttribute('position',q)
    if(body)g.setAttribute('_rest',p)
@@ -71,6 +77,117 @@ export function fit(root:T.Object3D,d:Model){
    if(old.groups.length)for(const t of old.groups)g.addGroup(t.start,t.count,t.materialIndex)
    o.geometry=g
  })
+ if(d.cap)silkCap(root,d.cap,gray)
+}
+
+// Six pieces of silk sewn to a doubled sweatband. The hem sits above
+// the eyebrows and falls behind the ears. Fit in the same coordinates
+// as the hair, then attach the finished shell to the head joint.
+function silkCap(root:T.Object3D,pattern:string[],gray:boolean){
+ let face:T.SkinnedMesh|undefined
+ root.traverse(o=>{if(o instanceof T.SkinnedMesh&&o.material.name.startsWith('Skin'))face=o})
+ if(!face||pattern.length!==4)throw Error('head and four cap colours required')
+ const skeleton=face.skeleton,id=skeleton.bones.findIndex(b=>b.name==='head')
+ if(id<0)throw Error('head rig')
+ const dye=pattern.map(x=>new T.Color(x)),yarn=seed(3896)
+ const pos:number[]=[],ink:number[]=[],idx:number[]=[],tau=2*Math.PI,N=120
+ const vertex=(p:T.Vector3,k:number,strength=1)=>{
+   const t=dye[k]
+   pos.push(p.x,p.y,p.z)
+   ink.push(t.r*strength,t.g*strength,t.b*strength)
+ }
+ const panel=(v:number,a:number)=>{
+   const ca=Math.cos(a),sa=Math.sin(a),top=Math.sin(v*Math.PI*.5)
+   const hem=1.551+.018*ca+.0032*sa+.0017*Math.sin(2*a+.8)
+   const crest=1.675
+   const y=hem+.023+top*(crest-hem-.023)
+   const s=Math.cos(v*Math.PI*.5)
+   const seam=Math.exp(-Math.pow(Math.sin(a*3.0+.17)/.086,2))
+   const fold=Math.sin(6*a+v*.8)+.38*Math.cos(3*a+v*3.63)
+   const e=1+.022*Math.sin(v*Math.PI)*fold-.017*seam+.007*Math.sin(a*9+v*3.1)
+   return {hem,y,seam,sa,ca,p:V(-.001-.008*top+.084*sa*s*e,y,.039-.014*top+.111*ca*s*e)}
+ }
+ function strip(row:(u:number)=>void,first=false){
+   const base=pos.length/3
+   for(let j=0;j<N;j++){
+     row(j*tau/N)
+     if(!first){
+       const i=base+j,n=base+(j+1)%N
+       idx.push(i-N,n-N,i,  n-N,n,i)
+     }
+   }
+ }
+ const band=[
+   [-.0135,.007,0],[-.0023,-.0002,0],[.0007,.0004,1],[.0021,.0017,1],
+   [.0024,.0035,1],[.0022,.0041,2],[.0023,.0052,2],[.0021,.0057,1],
+   [.0017,.0092,1],[.0021,.0126,1],[.0021,.016,1],[.0022,.0178,2],
+   [.0023,.0188,2],[.0022,.0193,1],[.0021,.021,1],[.0014,.0226,1],[-.0013,.0232,0]
+ ]
+ for(let [n,[gap,above,k]]of band.entries())strip(a=>{
+    const {sa,ca,hem}=panel(0,a)
+    const lift=.00061*Math.sin(7*a+.43)*Math.sin(above*126)
+    vertex(V(-.001+sa*(.084+gap+lift),hem+above,.039+ca*(.111+gap+lift)),k,.879+.12*yarn()+.119*Math.sin(18*a+above*57))
+ },n===0)
+ for(let n=0;n<=21;n++)strip(a=>{
+    const {p,seam}=panel(n/21,a)
+    const grain=.954+.09*yarn()+.063*Math.cos(a*3.+.37)
+    vertex(p,0,grain*(1.-.46*seam))
+ },n===0)
+ // Silk-covered top button and a cabochon above the forehead.
+ const boss=(p:T.Vector3,r:T.Vector3,k:number)=>{
+   const loop=24
+   for(let n=0;n<=12;n++){
+     const v=(n/12-.5)*Math.PI,c=Math.cos(v),s=Math.sin(v)
+     const start=pos.length/3
+     for(let i=0;i<loop;i++){
+       const u=tau*i/loop
+       vertex(V(p.x+r.x*Math.sin(u)*c,p.y+r.y*s,p.z+r.z*Math.cos(u)*c),k,.98+.086*Math.cos(6*u))
+       if(n){
+         const a=start+i,b=start+(i+1)%loop
+         idx.push(a-loop,b-loop,a, b-loop,b,a)
+       }
+     }
+   }
+ }
+ boss(V(-.009,1.676,.025),V(.012,.008,.012),2)
+ boss(V(-.009,1.68,.025),V(.009,.008,.009),1)
+ boss(V(-.001,1.582,.152),V(.009,.0098,.003),2)
+ boss(V(-.001,1.582,.154),V(.0068,.0077,.0031),3)
+ const mesh=new T.BufferGeometry()
+ mesh.setAttribute('position',new T.Float32BufferAttribute(pos,3))
+ mesh.setIndex(idx);mesh.computeVertexNormals()
+ mesh.applyMatrix4(skeleton.boneInverses[id].clone().multiply(face.bindMatrix))
+ if(!gray)mesh.setAttribute('color',new T.Float32BufferAttribute(ink,3))
+ const m=new T.MeshStandardMaterial({color:gray?0xb8b8b8:0xffffff,vertexColors:!gray,roughness:.713})
+ if(!gray){
+   // Continuous grain over the six panels. Mips integrate the yarns
+   // when the guest recedes to the other side of the room.
+   const uv:number[]=[],fibre=new Uint8Array(256*256*4)
+   for(let i=0;i<pos.length;i+=3){
+      const x=pos[i],y=pos[i+1]-1.55,z=pos[i+2]-.039
+      uv.push(3.838*(x-.319*z+.17*y),3.919*(z+.891*y+.157*x))
+   }
+   mesh.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+   for(let v=0;v<256;v++)for(let u=0;u<256;u++){
+     const weave=(((u>>1)+(v>>1))%2?u:v)%2
+     const i=4*(256*v+u)
+     const thread=23*Math.sin(2*Math.PI*(u*35+v*2)/256)+39*weave
+     const y=121+66*yarn()+thread+6*Math.sin(v*.319)
+     fibre.set([y,y*.991,y*.983,255],i)
+   }
+   const map=new T.DataTexture(fibre,256,256)
+   map.generateMipmaps=true
+   map.wrapS=map.wrapT=T.RepeatWrapping
+   map.minFilter=T.LinearMipmapLinearFilter
+   map.magFilter=T.LinearFilter
+   map.anisotropy=4;map.needsUpdate=true
+   m.map=map
+   m.color.setScalar(1.586)
+ }
+ m.name='Silk cap'
+ const shell=new T.Mesh(mesh,m)
+ shell.name='Panelled cap';shell.castShadow=true;shell.receiveShadow=true
+ skeleton.bones[id].add(shell)
 }
 
 // A broad rice-straw hat. The crown and hem are slightly curved. Real

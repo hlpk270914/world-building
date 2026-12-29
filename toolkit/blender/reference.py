@@ -220,6 +220,30 @@ for m in bpy.data.materials:
     bs=shader(m)
     for n in m.node_tree.nodes:
         if n.type=='MIX_RGB' and m.name in tints:n.inputs[2].default_value=(*tone(*tints[m.name]),1.)
+    # Mirror the dielectric interpretation in the viewer on the temporary
+    # reference scene only. Leave the packed map and the master intact.
+    if m.get('surface') in ('fine_grained_wood','grey_plaster_02','mossy_stone_wall','rough_wood','seaworn_stone_tiles'):
+        graph=m.node_tree
+        for edge in list(bs.inputs['Metallic'].links):graph.links.remove(edge)
+        bs.inputs['Metallic'].default_value=0.
+        if bs.inputs['Base Color'].links:
+            rgb=bs.inputs['Base Color'].links[0].from_socket
+            planes=graph.nodes.new('ShaderNodeSeparateColor')
+            graph.links.new(rgb,planes.inputs[0])
+            def term(op,a,b):
+                n=graph.nodes.new('ShaderNodeMath');n.operation=op
+                for port,value in zip(n.inputs,(a,b)):
+                    if isinstance(value,(int,float)):port.default_value=value
+                    else:graph.links.new(value,port)
+                return n.outputs[0]
+            r,g,b=planes.outputs[:3]
+            peak=term('MAXIMUM',r,term('MAXIMUM',g,b))
+            over=term('MAXIMUM',0.,term('SUBTRACT',peak,.83))
+            weight=term('DIVIDE',term('MULTIPLY',over,over),term('MULTIPLY',term('MAXIMUM',.83,peak),term('ADD',.158,over)))
+            scale=graph.nodes.new('ShaderNodeVectorMath');scale.operation='SCALE'
+            graph.links.new(rgb,scale.inputs[0])
+            graph.links.new(term('SUBTRACT',1.,weight),scale.inputs['Scale'])
+            graph.links.new(scale.outputs[0],bs.inputs['Base Color'])
     if m.name=='Storm blue ramie':bs.inputs['Base Color'].default_value=(*tone('#34536a'),1.)
     if m.name=='glass':
         bs.inputs['Alpha'].default_value=.183
@@ -257,6 +281,21 @@ for m in bpy.data.materials:
     if c['style']=='quay' and m.name in ['paperDusk','paperEmber']:
         l=sync['stats']['style']['lights']
         bs.inputs['Emission Strength'].default_value=.002+.094*l if m.name=='paperDusk' else .007+.328*l
+if c['style']=='quay' and c.get('stern',{}).get('mantle') and not sync['gray']:
+    # The effective source already includes transmission through the
+    # frosted globe. Keep the reservoir, vented lid and cage opaque.
+    mark=c['stern']['mantle']
+    targets=[ob for ob in s.objects if ob.type=='MESH' and (ob.name==mark or ob.get('worldID')==mark)]
+    if len(targets)!=1:raise ValueError(('work lamp mantle',mark,len(targets)))
+    globe=targets[0]
+    globe.visible_shadow=False
+    glass=globe.data.materials[0].copy()
+    glass.name='Work globe'
+    globe.data.materials[0]=glass
+    bs=shader(glass)
+    bs.inputs['Roughness'].default_value=.48
+    bs.inputs['Emission Color'].default_value=(*tone('#ffcc83'),1.)
+    bs.inputs['Emission Strength'].default_value=.042+1.472*sync['stats']['style']['lights']
 def plane(name,y,z,width,depth,base,strength,rough):
     bpy.ops.mesh.primitive_plane_add(size=2,location=(0,-z,y))
     obj=bpy.context.object;obj.name=name;obj.scale=(width/2,depth/2,1.)

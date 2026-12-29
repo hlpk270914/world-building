@@ -553,6 +553,25 @@ async function fontRegression(j,d,index,c){
 }
 async function imageRegressions(c){
  const {wallSpec,wallDelta}=await import('./review.mjs')
+ // Synthetic unit cases. An uninterrupted edge is not a single-pixel flash.
+ const {isolatedChroma}=await import('./movie.mjs')
+ for(const stride of [3,4]){
+   const make=(spots,base=[164,120,61],pixel=[0,177,125])=>Buffer.from(Array.from({length:25},(_,i)=>
+       [...(spots.includes(i)?pixel:base),i*10].slice(0,stride)).flat())
+   const observed=isolatedChroma(make([12]),5,5)
+   assert.equal(observed.count,1)
+   assert.equal(observed.strongest,228)
+   assert.equal(observed.reversals,1)
+   assert.deepEqual(observed.sites,[{x:2,y:2,rgb:[0,177,125],pair:'B-R',gap:228}])
+   for(const spots of [[],[0,4,20,24],[11,12],[7,12]])assert.equal(isolatedChroma(make(spots),5,5).count,0)
+   const warm=isolatedChroma(make([12],[23,12,7],[231,111,27]),5,5)
+   assert.equal(warm.count,1);assert.equal(warm.reversals,0)
+   const mixed=isolatedChroma(make([12],[30,80,5],[250,100,0]),5,5)
+   assert.equal(mixed.sites[0].pair,'B-R');assert.equal(mixed.strongest,225)
+   assert.deepEqual(mixed.example,{x:2,y:2,rgb:[250,100,0],pair:'R-G',gap:200})
+ }
+ assert.throws(()=>isolatedChroma(Buffer.alloc(12),2,3))
+ assert.throws(()=>isolatedChroma(Buffer.alloc(12),0,3))
  const {verifyConfig}=await import('./project.mjs')
  const bad=['','1,2,3','1,2,3,1,1','1,2,3,1,2,3,4','2.1,-.1,0,.46','a,0,0,1','1,2,3,','0,1,2,35.1','3,2,1,Infinity']
  for(const v of bad)assert.throws(()=>wallSpec(v))
@@ -571,7 +590,7 @@ async function imageRegressions(c){
  copy([probe])
  const invalid=[[probe,probe],...[{id:'../bad'},{max:-1},{min:.2,max:.1},{roi:[-1,1,3,2]},{roi:[1,0,1920,20]},{hour:24},{time:-1},{camera:null}].map(delta=>[{...probe,...delta}])]
  for(const f of invalid)assert.throws(()=>copy(f))
- return {valid:2,wallRefusals:bad.length,bufferRefusals:2,windRefusals:invalid.length,summary}
+ return {valid:2,chromaFixtures:{channels:[3,4],isolated:true,ordinaryEdge:true,border:true,shapeRefusals:2},wallRefusals:bad.length,bufferRefusals:2,windRefusals:invalid.length,summary}
 }
 export async function check(j,opts={}){
  const c=getProject(j),index=await build(j)

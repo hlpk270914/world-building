@@ -669,6 +669,64 @@
         3888,
         2592
       ]
+    },
+    {
+      "id": "P09",
+      "publisher": "Wikimedia Commons",
+      "author": "Steve Evans",
+      "title": "China (3175271189).jpg",
+      "published": "2013-04-30",
+      "observed": "2009-01-04（图页与 EXIF）",
+      "scope": "帽檐投影与人眼",
+      "unit": "定性观察，未作摄影测量",
+      "locator": "Summary / Licensing / File history / Metadata",
+      "checked": "2026-12-29",
+      "method": "图页与原始图像均已读取。图站版本按文件历史，未把拍摄日当作上传日。仅观察姿态和受光，未提取肖像或分发像素。",
+      "use": "帽檐下两眼仍有小块反光。亮暗交界横过脸颊，鼻翼和嘴角有软阴影。比较侧光、眼睑和临近皮肤，不据此复刻脸型。",
+      "url": "https://commons.wikimedia.org/wiki/File:China_(3175271189).jpg",
+      "payload": {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/87/China_%283175271189%29.jpg",
+        "bytes": 125114,
+        "sha256": "de3d8a81152e90b93285b22329d627aba3f7453224ab4d6487f4b50e42141224",
+        "downloadedUTC": "2026-12-29T11:21:19.181Z"
+      },
+      "license": "CC BY 2.0",
+      "framing": "人脸近景，从发际、眼角到下颌和领口",
+      "lightAndMoisture": "从帽檐与下颌明暗推断亮光来自画面左上。皮肤反光不足以判断湿度。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        1080,
+        720
+      ]
+    },
+    {
+      "id": "P10",
+      "publisher": "Wikimedia Commons",
+      "author": "Robin Zebrowski",
+      "title": "Chinese man at the Summer Palace (3641717482).jpg",
+      "published": "2023-07-29",
+      "observed": "2009-06-06（图页与 EXIF）",
+      "scope": "廊下坐姿与林外亮部",
+      "unit": "定性观察，未作摄影测量",
+      "locator": "Summary / Licensing / File history / Metadata",
+      "checked": "2026-12-29",
+      "method": "图页与原始图像均已读取。图站版本按文件历史，未把拍摄日当作上传日。仅观察姿态和受光，未提取肖像或分发像素。",
+      "use": "坐者背部稍弓，手抬到脸前。亮背景中五官细节很快消失，仍能辨认背、上臂、前臂的夹角。侧身姿态只作为岸边人物动作参照。",
+      "url": "https://commons.wikimedia.org/wiki/File:Chinese_man_at_the_Summer_Palace_(3641717482).jpg",
+      "payload": {
+        "url": "https://upload.wikimedia.org/wikipedia/commons/8/81/Chinese_man_at_the_Summer_Palace_%283641717482%29.jpg",
+        "bytes": 976880,
+        "sha256": "ea4f00f6a3f0e09ce187f2dd2538c5ed4ec0234f4c586094e461c38a479411ba",
+        "downloadedUTC": "2026-12-29T11:21:20.768Z"
+      },
+      "license": "CC BY 2.0",
+      "framing": "立柱与植物之间的廊凳坐者，侧面中远景",
+      "lightAndMoisture": "廊下遮蔽，廊外强光。植物荫蔽和过曝区域无法证明雨后含水量。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        1664,
+        2496
+      ]
     }
   ],
   "details": "../THIRD_PARTY.json"

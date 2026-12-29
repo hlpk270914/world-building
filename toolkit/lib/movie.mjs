@@ -15,13 +15,63 @@ export function projectPose(c,t){
 }
 // Chromium emits lossless canvas PNGs. Repack RGB only when the
 // alpha plane is redundant. Never substitute a larger or different image.
-export async function compactPNG(image){
+// Locate isolated colour excursions on the original frame before any
+// chroma subsampling. Never replace a pixel or infer quality from a count.
+// Four direct neighbours, three channel pairs. Ignore the one-pixel border.
+export function isolatedChroma(raw,width,height){
+ assert(Number.isSafeInteger(width)&&width>0&&Number.isSafeInteger(height)&&height>0,'image extent')
+ const channels=raw.length/(width*height)
+ assert((channels===3||channels===4)&&raw instanceof Uint8Array,'expected packed RGB or RGBA')
+ let count=0,strongest=0,sites=[],reversals=0,example=null
+ const stride=width*channels
+ for(let y=1;y<height-1;y++){
+  let j=y*stride+channels
+  for(let x=1;x<width-1;x++,j+=channels){
+   const r=raw[j],g=raw[j+1],b=raw[j+2]
+   if(Math.max(r,g,b)-Math.min(r,g,b)<88)continue
+   let gap=0,pair=0,reverseGap=0,reversePair=0
+   for(let k=0;k<3;k++){
+    const u=j+k,v=j+(k+1)%3
+    const center=raw[u]-raw[v]
+    if(Math.abs(center)<88)continue
+    const l=raw[u-channels]-raw[v-channels],a=raw[u+channels]-raw[v+channels]
+    const t=raw[u-stride]-raw[v-stride],d=raw[u+stride]-raw[v+stride]
+    const diff=Math.max(center-Math.max(l,a,t,d),Math.min(l,a,t,d)-center)
+    if(diff>gap){gap=diff;pair=k}
+    if(diff>=128&&diff>reverseGap&&((center<0&&Math.min(l,a,t,d)>0)||(center>0&&Math.max(l,a,t,d)<0))){
+     reverseGap=diff;reversePair=k
+    }
+   }
+   if(gap<128)continue
+   count++
+   if(reverseGap){
+     reversals++
+     if(!example||reverseGap>example.gap)example={x,y,rgb:[r,g,b],pair:['R-G','G-B','B-R'][reversePair],gap:reverseGap}
+   }
+   strongest=Math.max(strongest,gap)
+   if(sites.length<6||gap>sites[sites.length-1].gap){
+     sites.push({x,y,rgb:[r,g,b],pair:['R-G','G-B','B-R'][pair],gap})
+     sites.sort((a,b)=>b.gap-a.gap)
+     if(sites.length>6)sites.pop()
+   }
+  }
+ }
+ return {count,strongest,sites,reversals,example}
+}
+
+async function inspectFrame(png){
+ const {data,info}=await sharp(png,{ignoreIcc:true}).ensureAlpha().raw().toBuffer({resolveWithObject:true})
+ return isolatedChroma(data,info.width,info.height)
+}
+
+export async function compactPNG(image,observe){
  if(image[24]!==8||image[25]!==6)return image
  const source=()=>sharp(image,{ignoreIcc:true})
  const packed=await source().removeAlpha().png({adaptiveFiltering:true,compressionLevel:3}).toBuffer()
  if(packed.length>=image.length)return image
  const rgba=p=>p.ensureAlpha().raw().toBuffer()
  const raw=await rgba(source())
+ if(observe)observe(isolatedChroma(raw,image.readUInt32BE(16),image.readUInt32BE(20)))
  return raw.equals(await rgba(sharp(packed,{ignoreIcc:true})))?packed:image
 }
 const chunk=24
@@ -68,9 +118,28 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
  }
  let reused=0,rendered=0,repair=[],info,warned=false
  const badPages=[],batches=[]
+ const analysis={rule:'absolute centre difference >=88 in the same channel pair, signed gap >=128 beyond the range of all four orthogonal neighbours, excluding image border. Reversal means all four neighbours have the opposite sign in an affected pair. Diagnostic only.',checked:0,frames:0,count:0,reversals:0,peaks:[],firstReversals:[]}
  function accept(i,key){
    const {hour,cam}=key.pose
    poses[i]={hour,cam}
+   const v=key.chroma
+   assert(v&&Number.isSafeInteger(v.reversals)&&Number.isSafeInteger(v.count),'missing pre-encode analysis')
+   analysis.checked++
+   if(v.count){
+     analysis.frames++
+     analysis.count+=v.count
+     analysis.reversals+=v.reversals
+     if(v.reversals){
+       analysis.firstReversals.push({frame:i,...v.example})
+       if(analysis.firstReversals.length>24){
+         analysis.firstReversals.sort((a,b)=>a.frame-b.frame)
+         analysis.firstReversals.pop()
+       }
+     }
+     analysis.peaks.push({frame:i,...v.sites[0]})
+     analysis.peaks.sort((a,b)=>b.gap-a.gap||a.frame-b.frame)
+     if(analysis.peaks.length>24)analysis.peaks.pop()
+   }
    storage.storedBytes+=key.bytes
    storage.canvasBytes+=key.sourceBytes
    if(key.bytes<key.sourceBytes)storage.smaller++
@@ -87,7 +156,7 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
      const f=frame(d,i),key=data[i]
      if(key&&exists(f)&&sha(f)===key.hash){
        const bytes=fs.statSync(f).size
-       keep[i]={...key,bytes,sourceBytes:key.sourceBytes??bytes}
+       keep[i]={...key,bytes,sourceBytes:key.sourceBytes??bytes,chroma:key.chroma??await inspectFrame(f)}
        accept(i,keep[i]);reused++
      }else{
        missing.push(i)
@@ -120,13 +189,13 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
      let pending
      // At most one outstanding repack while the next frame is captured.
      const commit=async()=>{
-       const {i,pose,sourceBytes,packed,error}=await pending
+       const {i,pose,sourceBytes,packed,chroma,error}=await pending
        pending=null
        if(error)throw error
        if(available(d)<packed.length+Math.ceil(reserve*2**30))
          throw Error('Insufficient space for frame '+i+' with frame reserve GiB='+reserve+'. Keep the checkpoint and resume.')
        write(frame(d,i),packed)
-       const key={hash:hash(packed),bytes:packed.length,sourceBytes,pose}
+       const key={hash:hash(packed),bytes:packed.length,sourceBytes,pose,chroma}
        keep[i]=key;accept(i,key);rendered++
      }
      try{
@@ -143,7 +212,10 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
          times.push(performance.now()-begin)
          if(pending)await commit()
          const sourceBytes=image.length,pose=response.pose
-         pending=compactPNG(image).then(packed=>({i,pose,sourceBytes,packed}),error=>({error}))
+         let chroma
+         pending=compactPNG(image,v=>{chroma=v})
+             .then(async packed=>({i,pose,sourceBytes,packed,chroma:chroma??await inspectFrame(packed)}))
+             .catch(error=>({error}))
          if(interrupt&&rendered+1===interrupt){
            await commit()
            throw Error('requested interruption with verified frame ledger')
@@ -164,7 +236,9 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
    for(let i=start;i<Math.min(frames,start+chunk);i++)assert.equal(sha(frame(d,i)),page[i].hash,'changed frame '+i)
  }
  json(part,state)
- return {poses,times,rendered,reused,repair,info,storage,badPages,manifestChanged,frameHash:sig(state.pages)}
+ assert.equal(analysis.checked,frames)
+ analysis.firstReversals.sort((a,b)=>a.frame-b.frame)
+ return {poses,times,rendered,reused,repair,info,storage,analysis,badPages,manifestChanged,frameHash:sig(state.pages)}
 }
 export function probe(f,expected={}){
  const info=JSON.parse(command(executable('ffprobe'),['-v','error','-count_frames','-show_streams','-show_format','-of','json',f]))
@@ -234,7 +308,7 @@ export async function movie(j,h,options={}){
    }
    const {poses,times,rendered,reused,repair,info}=seq
    const meta={media,elapsedSeconds:(performance.now()-start)/1000,rendered,reused,repair,renderMs:times.reduce((a,b)=>a+b,0),
-    pcmPeak:audio.peak,pcmRMS:audio.rms,cues:audio.events,checks,frameLedger:rel(j.dir,d),driver:info,rawFrameSHA:seq.frameHash,frameStorage:seq.storage,badPosePages:seq.badPages,manifestChanged:seq.manifestChanged,
+    pcmPeak:audio.peak,pcmRMS:audio.rms,cues:audio.events,checks,frameLedger:rel(j.dir,d),driver:info,rawFrameSHA:seq.frameHash,frameStorage:seq.storage,chroma:seq.analysis,badPosePages:seq.badPages,manifestChanged:seq.manifestChanged,
     videoHash:sha(f),fullyDecoded:true,arguments:args.map(x=>path.isAbsolute(x)?path.basename(x):x)}
    const receipt=json(join(run,'movie.json'),meta)
    console.log('encoded '+JSON.stringify(media))

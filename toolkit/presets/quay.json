@@ -1490,31 +1490,38 @@
       "build": 0.59,
       "temple": 0.53,
       "chin": -0.51,
-      "age": 0.61,
-      "beard": 0.13,
+      "age": 0.836,
+      "beard": 0.772,
       "skin": "#f4e4d9",
-      "hair": "#786757",
-      "brow": "#40281a"
+      "hair": "#b9b1a4",
+      "brow": "#635147"
     },
     "east": {
-      "build": -0.43,
+      "build": -0.31,
       "temple": -0.26,
-      "chin": 0.35,
-      "age": 0.16,
+      "chin": 0.134,
+      "age": 0.257,
       "beard": 0.07,
       "skin": "#fff5ed",
       "hair": "#523f36",
-      "brow": "#34271e"
+      "brow": "#34271e",
+      "cap": [
+        "#313647",
+        "#1c232e",
+        "#906240",
+        "#89a580"
+      ]
     }
   },
   "stern": {
     "position": [
-      1.147,
-      0.983,
-      -0.412
+      1.021,
+      0.986,
+      -0.407
     ],
     "color": "#ffbf7a",
-    "output": 0.394
+    "output": 0.394,
+    "mantle": "Frosted mantle"
   },
   "handle": [
     [

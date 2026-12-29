@@ -717,6 +717,18 @@ function prepare(ctx:Context){
      o.material=fabric;return
    }
    if(n==='selvedge'||n==='linenIndigo')wind.rigid++
+   if(n==='bar'&&id===ctx.config.stern?.mantle&&!!id){
+     // The work light has a frosted mantle. Its face must glow even
+     // when the source is inside it and never hits an outward normal.
+     const glass=m.clone()
+     glass.name='Work globe'
+     glass.emissive.set('#ffcc83')
+     glass.roughness=.48
+     glass.side=T.DoubleSide
+     o.material=glass
+     lit.push(glass)
+     return
+   }
    if(id.startsWith('Oiled silk')){
      const serial=Number(id.split('.')[1]||0)
      const design=n==='glow'?0:([1,0,2,1,2,1,0][serial]??(serial+Math.floor(serial/3))%3)
@@ -745,6 +757,13 @@ function prepare(ctx:Context){
    done.add(m)
    for(const t of [m.map,m.normalMap,m.roughnessMap,m.metalnessMap,m.aoMap])if(t)t.anisotropy=8
    if(m.userData.tint){
+    // The shared JPEG also carries occlusion and roughness. Small
+    // nonzero blue values on lime, clay, timber or rock are not metal.
+    // Keep the R/G data and leave all standalone metal finishes alone.
+    if(['fine_grained_wood','grey_plaster_02','mossy_stone_wall','rough_wood','seaworn_stone_tiles'].includes(m.userData.surface)){
+       m.metalness=0
+       m.metalnessMap=null
+    }
     m.color.multiply(new T.Color().fromArray(m.userData.tint))
     gain(m)
     m.aoMapIntensity=.76
@@ -984,6 +1003,27 @@ export function decorate(ctx:Context):Fx{
  const gates=[get('LockEast'),get('LockWest')]
  const vessel=get('TeaBowl'),head=ctx.actor.scene.getObjectByName('head')!
  const infusion=steeping(ctx,vessel)
+ // A light displaced toward the rower's arm escapes the lamp and
+ // clips cloth and skin. Validate in the mantle's own local axes
+ // before merging the opaque surfaces. The emitter must stay inside
+ // the central part of its frosted enclosure for the entire ride.
+ if(config.stern?.mantle){
+    let found=0
+    ferry.updateWorldMatrix(true,true)
+    const source=ferry.localToWorld(new T.Vector3().fromArray(config.stern.position))
+    eachMesh(ferry,o=>{
+       if(o.userData.worldID!==config.stern.mantle)return
+       const p=o.worldToLocal(source.clone())
+       o.geometry.computeBoundingBox()
+       const bb=o.geometry.boundingBox!
+       const c=bb.getCenter(new T.Vector3()),sz=bb.getSize(new T.Vector3())
+       if(Math.min(sz.x,sz.y,sz.z)<=0||!bb.containsPoint(p)||
+          Math.hypot((p.x-c.x)/sz.x,(p.z-c.z)/sz.z)>.24||
+          Math.abs(p.y-c.y)>.33*sz.y)throw Error('emitter outside work lamp')
+       found++
+    })
+    if(found!==1)throw Error('missing or ambiguous work lamp mantle')
+ }
  const finishes=prepare(ctx)
  const soles=footings(ctx)
  // Extract footprints before combining surfaces. The top boards include
@@ -1148,7 +1188,7 @@ export function decorate(ctx:Context):Fx{
    })
    bow.intensity=gray?0:.52+live*2.83
    if(stern)stern.intensity=gray?0:work.output*(.043+.957*live)*(.991+.014*Math.sin(8.517*t))
-   for(const m of finishes.lit)m.emissiveIntensity=gray?0:m.name==='paperDusk'?.002+live*.094:m.name==='paperEmber'?.007+live*.328:m.name==='Shade glow'?.184+.69*live:m.name==='bar'?.011+.451*live:m.name.startsWith('Shade')?.086+.853*live:.19+.96*live
+   for(const m of finishes.lit)m.emissiveIntensity=gray?0:m.name==='paperDusk'?.002+live*.094:m.name==='paperEmber'?.007+live*.328:m.name==='Shade glow'?.184+.69*live:m.name==='Work globe'?.042+1.472*live:m.name==='bar'?.011+.451*live:m.name.startsWith('Shade')?.086+.853*live:.19+.96*live
    wet=e.wbWet.value
    blockers.update()
    water.tick(t,observation.day,w,quality,observation.sun,observation.light,observation.sky,origin,glow.intensity)

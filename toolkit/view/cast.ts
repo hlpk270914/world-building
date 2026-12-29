@@ -46,6 +46,104 @@ function combKeeper(root:T.Object3D){
  }
  const a=V(),b=V(),c=V(),p=V(),v=V(),w=V(),J=new T.Matrix3(),N=new T.Matrix3()
  const d=.00003125
+ // Select descending strips by their actual root and terminal edge.
+ // Project the lengthened ends onto the neutral forehead, using the front
+ // triangle in a small spatial grid. No image-space strokes.
+ const facets=new Map<number,number[][]>()
+ const bin=(x:number)=>Math.floor(x*100)
+ eachMesh(root,o=>{
+   if(!o.material.name.startsWith('Skin'))return
+   const g=o.geometry,p=g.getAttribute('position'),ix=g.index
+   if(!ix)return
+   for(let i=0;i<ix.count;i+=3){
+     const a=ix.getX(i),b=ix.getX(i+1),c=ix.getX(i+2)
+     const ax=p.getX(a),ay=p.getY(a),az=p.getZ(a)
+     if(ay<1.508||ay>1.626||Math.abs(ax)>.106||az<.033)continue
+     const bx=p.getX(b),by=p.getY(b),bz=p.getZ(b),cx=p.getX(c),cy=p.getY(c),cz=p.getZ(c)
+     const det=(bx-ax)*(cy-ay)-(cx-ax)*(by-ay)
+     if(Math.abs(det)<1e-12)continue
+     const tri=[ax,ay,az,(cy-ay)/det,(ax-cx)/det,(ay-by)/det,(bx-ax)/det,bz-az,cz-az]
+     for(let x=bin(Math.min(ax,bx,cx));x<=bin(Math.max(ax,bx,cx));x++){
+       for(let y=bin(Math.min(ay,by,cy));y<=bin(Math.max(ay,by,cy));y++){
+         const key=32*y+x,list=facets.get(key)
+         if(list)list.push(tri)
+         else facets.set(key,[tri])
+       }
+     }
+   }
+ })
+ const front=(x:number,y:number)=>{
+    let peak=0
+    for(const p of facets.get(32*bin(y)+bin(x))||[]){
+       const i=(x-p[0])*p[3]+(y-p[1])*p[4]
+       const j=(x-p[0])*p[5]+(y-p[1])*p[6]
+       if(i>=-1e-5&&j>=-1e-5&&i+j<=1.00001)peak=Math.max(peak,p[2]+i*p[7]+j*p[8])
+    }
+    return peak
+ }
+ let released=0
+ function loosen(q:T.BufferGeometry){
+   const dst=q.getAttribute('position'),normal=q.getAttribute('normal'),tan=q.getAttribute('tangent')
+   const ix=q.index!.array
+   const path=Array.from({length:9},()=>V())
+   const left:number[]=[],right:number[]=[],width:number[]=[]
+   const u=V(),e=V(),ar=V(),nt=V(),tangent=V(),bias=V()
+   for(let first=0,end=0;first<ix.length;first=end){
+      end=first+6
+      while(end<ix.length&&ix[end]===ix[end-1]&&ix[end+1]===ix[end-4])end+=6
+      if(end-first!==48)continue
+      const root=ix[first]
+      if(dst.getY(root)<1.559||dst.getY(root)>1.582||dst.getZ(root)<.101)continue
+      let good=true
+      left[0]=root;right[0]=ix[first+1]
+      for(let k=0;k<8;k++){
+        const a=first+6*k
+        if(ix[a]!==ix[a+3]||ix[a+2]!==ix[a+4]){good=false;break}
+        left[k+1]=ix[a+5];right[k+1]=ix[a+2]
+      }
+      if(!good)continue
+      for(let k=0;k<9;k++){
+        u.fromBufferAttribute(dst,left[k]);e.fromBufferAttribute(dst,right[k])
+        path[k].addVectors(u,e).multiplyScalar(.5)
+        width[k]=.5*u.distanceTo(e)
+      }
+      const {x,y,z}=path[0],limit=path[8]
+      if(limit.y-y>-.0024||Math.abs(x)>.051||z-front(x,y)>.0046||width[8]>width[0]*.27)continue
+      const peak=(s:number,c:number)=>Math.exp(-(((x-s)/c)**2))
+      const weight=.781*peak(.0198,.00714)+.74*peak(-.0298,.0092)+.514*peak(-.005,.0047)+.476*peak(.041,.005)
+      const seed=.5+.5*sin(x*40279+y*17371)
+      const amount=step(weight,.076,.761)*(.71+.29*seed)
+      if(amount<.094)continue
+      const bent=(x>-.027?1:-1)*amount
+      const lose=amount*(.0062+.0104*weight+.0036*seed),flex=cos(194*x-37*y)
+      for(let k=1;k<9;k++){
+         const t=k/8,p=path[k],m=t*t*(2-t)
+         const lift=p.z-front(p.x,p.y)
+         p.x+=bent*((.0063+.0037*flex)*m+.0034*(flex+.62)*sin(3.14159*t))
+         p.y-=lose*m
+         const depth=front(p.x,p.y)
+         if(depth<.081||lift>.017||p.y<1.538){good=false;break}
+         p.z=depth+Math.max(.00026,Math.min(.0046,lift))+amount*(.00387*sin(t*Math.PI)+.00183*t)
+      }
+      if(!good)continue
+      for(let i=1;i<9;i++){
+         tangent.subVectors(path[Math.min(8,i+1)],path[i-1]).normalize()
+         const point=path[i]
+         nt.set(point.x,point.y-1.542,point.z-.047).normalize()
+         ar.crossVectors(tangent,nt).normalize()
+         bias.subVectors(e.fromBufferAttribute(dst,right[i]),u.fromBufferAttribute(dst,left[i]))
+         if(ar.dot(bias)<0)ar.negate()
+         nt.crossVectors(ar,tangent).normalize()
+         const size=width[i]*(1+.181*amount)
+         for(const j of [left[i],right[i]]){
+            u.copy(point).addScaledVector(ar,j===left[i]?-size:size)
+            dst.setXYZ(j,u.x,u.y,u.z);normal.setXYZ(j,nt.x,nt.y,nt.z)
+            if(tan)tan.setXYZ(j,ar.x,ar.y,ar.z)
+         }
+      }
+      released++
+   }
+ }
  const groom=['Soft black','Warm black','Dormant silver','Hair','Sable undercoat']
  eachMesh(root,o=>{
     if(!groom.includes(o.material.name))return
@@ -108,7 +206,85 @@ function combKeeper(root:T.Object3D){
     }
     q.setAttribute('position',dst);q.setAttribute('normal',norm)
     if(tan)q.setAttribute('tangent',tan)
+    if(/^(Warm black|Soft black)$/.test(o.material.name))loosen(q)
+    q.computeBoundingBox();q.computeBoundingSphere()
     o.geometry=q
+ })
+ // An imported mesh may have a different triangle order. Retain any
+ // unrecognised guides exactly as loaded. Expose the count for review.
+ root.userData.freeTips=released
+}
+// Reshape the keeper without changing the exported elbow and finger
+// contacts. Units inside the field are millimetres in the neutral pose.
+function expressionPlanes(root:T.Object3D){
+ const {abs,exp,tanh}=Math,step=T.MathUtils.smoothstep
+ const warp=(x:number,y:number,z:number,out:T.Vector3)=>{
+    out.set(x,y,z)
+    if(y<=1.398||y>=1.516||z<=.037||abs(x)>.091)return out
+    const X=x*1000,H=y*1000,Z=z*1000,u=abs(X)
+    const bell=(x:number,y:number,w:number,h:number)=>{
+       const i=(u-x)/w,j=(H-y)/h
+       return exp(-i*i-j*j)
+    }
+    const signed=tanh(X*.113)
+    const protect=step(H,1398,1417)*(1-step(H,1505,1516))*(1-step(u,66,87))
+    const rim=protect*step(Z,37,91)
+    const front=protect*step(Z,96,129)
+    const corner=bell(21.7,1451.52,10.61,9.96)
+    const chin=bell(1.3,1422.4,23.64,13.44)
+    const cheek=bell(38.,1495.6,16.9,12.8)
+    const tendon=bell(48.,1457.,17.16,19.55)
+    const wing=bell(12.66,1479.5,6.288,4.846)
+    const span=bell(15.,1449.5,19.56,13.27)
+    const fold=bell(4.68,1443.6,11.682,4.41)
+    const upper=bell(4.21,1452.6,12.9,3.16)
+    const bridge=bell(2.,1485.,9.63,13.31)
+    const tip=bell(0.,1481.4,8.641,5.78)
+    const dx=rim*(signed*(1.61*tendon-2.65*cheek-.38*chin)+.45*tendon-.74*chin)
+       +front*(signed*(1.293*corner+.478*span+.722*wing)-.73*bridge+.29*corner)
+    const dy=rim*((.29+.58*signed)*tendon+(.27-.57*signed)*cheek-.795*chin)
+       +front*((.69-1.116*signed)*corner+.32*upper-.21*fold+.47*tip-.382*wing)
+    const dz=rim*((.858+.437*signed)*tendon-(.796-.39*signed)*cheek+1.532*chin)
+       +front*(.65*tip-.14*bridge+.449*wing-.42*upper+.659*fold-1.071*corner
+          -.641*bell(2.3,1438.1,14.2,4.021)-.48*bell(.0,1425.7,4.1,5.3))
+    return out.set(x+.001*dx,y+.001*dy,z+.001*dz)
+ }
+ eachMesh(root,o=>{
+   const body=o.material.name.startsWith('Skin')
+   if(!body)return
+   const source=o.geometry,geom=source.clone(),p=source.getAttribute('position')
+   const q=geom.getAttribute('position'),normal=geom.getAttribute('normal'),tan=geom.getAttribute('tangent')
+   if(!geom.morphTargetsRelative)throw Error('Absolute expression channels')
+   const dp=geom.morphAttributes.position??[],dn=geom.morphAttributes.normal??[]
+   const point=V(),value=V(),a=V(),b=V(),c=V(),tp=V(),J=new T.Matrix3(),N=new T.Matrix3()
+   const d=.00002
+   for(let i=0;i<p.count;i++){
+     const x=p.getX(i),y=p.getY(i),z=p.getZ(i)
+     if(y<1.39||y>1.52||z<.024||abs(x)>.1)continue
+     warp(x,y,z,point)
+     warp(x+d,y,z,a).sub(point);warp(x,y+d,z,b).sub(point);warp(x,y,z+d,c).sub(point)
+     J.set(a.x,b.x,c.x,a.y,b.y,c.y,a.z,b.z,c.z).multiplyScalar(1/d)
+     if(!(J.determinant()>.32))throw Error('Folding field')
+     N.copy(J).invert().transpose()
+     const n0=a.fromBufferAttribute(normal,i)
+     const n1=b.copy(n0).applyMatrix3(N).normalize()
+     for(const ch of dn){
+       tp.fromBufferAttribute(ch,i).add(n0).applyMatrix3(N).normalize().sub(n1)
+       ch.setXYZ(i,tp.x,tp.y,tp.z)
+     }
+     if(tan){
+       tp.fromBufferAttribute(tan,i).applyMatrix3(J).normalize()
+       tan.setXYZ(i,tp.x,tp.y,tp.z)
+     }
+     for(const ch of dp){
+       warp(x+ch.getX(i),y+ch.getY(i),z+ch.getZ(i),value).sub(point)
+       ch.setXYZ(i,value.x,value.y,value.z)
+     }
+     q.setXYZ(i,point.x,point.y,point.z)
+     normal.setXYZ(i,n1.x,n1.y,n1.z)
+   }
+   geom.setAttribute('_rest',p);geom.computeBoundingBox();geom.computeBoundingSphere()
+   o.geometry=geom
  })
 }
 function skin(root:T.Object3D){
@@ -487,7 +663,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
         else o.material.color.multiply(new T.Color(index?'#e6dad0':'#ffefdf'))
       }
     })
-    fit(guest,ctx.config.portraits?.[index?'east':'west'])
+    fit(guest,ctx.config.portraits?.[index?'east':'west'],!!ctx.gray)
     const scale=spec.scale,sign=spec.mirror?-1:1
     guest.scale.set(sign*scale,scale,scale)
     guest.position.set(spec.table[0]+.1*sign*scale,stage,spec.table[1]+.36*scale)
@@ -542,12 +718,13 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  }
  const patrons:ReturnType<typeof patron>[]=(ctx.config.geometry.patrons||[]).map(patron)
  combKeeper(actor)
+ expressionPlanes(actor)
  const bodyBounds=dressBounds(actor)
  // Work on the neutral mesh coordinates. The keeper's cheek and
  // beard follow his exported six expressions as a single surface.
  eachMesh(actor,o=>{
     if(!o.material.name.startsWith('Skin'))return
-    o.geometry.setAttribute('_rest',o.geometry.getAttribute('position'))
+    if(!o.geometry.hasAttribute('_rest'))o.geometry.setAttribute('_rest',o.geometry.getAttribute('position'))
     o.material.userData.portrait=[.172,.129]
  })
  // Shade the eye in the eyelid's coordinates. The eyeball moves under
@@ -935,6 +1112,114 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    }finally{primary(restore)}
    return {hz:60,units:'mm',method:'vertex clearance to cylinder and closed cup profile, no triangle intersection claim',vertices:indices.map(v=>v.length),rod,cup,gaze:eyeContact(),soles:soles(),lap:fingerRest(body,restTimes)}
  }
+ // The pilot's seated pose comes from a fixed clip sample. The eyes,
+ // lids, lashes and brow guard hairs have their own passage clock.
+ // Resolve the iris landmark on the fitted mesh. Eyeball pivots and
+ // facial proportions vary between the visitors and this rower.
+ function pilotEyes(){
+   const globes:T.SkinnedMesh[]=[],lids:{weights:number[],l:number,r:number}[]=[]
+   rower.traverse(o=>{
+      if(!(o instanceof T.SkinnedMesh))return
+      if(o.material.name==='Eyes')globes.push(o)
+      const keys=o.morphTargetDictionary,w=o.morphTargetInfluences
+      if(!keys||!w)return
+      const l=keys['eye-left-closure'],r=keys['eye-right-closure']
+      if(l!==undefined&&r!==undefined)lids.push({weights:w,l,r})
+   })
+   if(globes.length!==1||lids.length<2)throw Error('Pilot needs both eyelids and lashes')
+   const sphere=globes[0],g=sphere.geometry,uv=g.getAttribute('uv'),ind=g.index
+   const q=new T.Quaternion(),e=V(),at=V(),p=V(),aim=V(),origin=V()
+   const eyes=['l','r'].map(side=>{
+     const pivot=b('Look_'+side)
+     const basis=pivot.quaternion.clone()
+     const [x,y]=motion.attention.pupilUV[side],site=V(x,1-y,0)
+     for(let i=0;i<(ind?.count||uv.count);i+=3){
+       const ids=[0,1,2].map(j=>ind?ind.getX(i+j):i+j)
+       const [a,b0,c]=ids.map(j=>V(uv.getX(j),uv.getY(j),0))
+       const weights=T.Triangle.getBarycoord(site,a,b0,c,V())
+       if(!weights||Math.min(weights.x,weights.y,weights.z)<-.00002)continue
+       const w=weights.toArray()
+       const read=()=>{
+          at.set(0,0,0)
+          for(let j=0;j<3;j++)at.addScaledVector(sphere.getVertexPosition(ids[j],p),w[j])
+          pivot.getWorldPosition(origin)
+          return at.applyMatrix4(sphere.matrixWorld).sub(origin).normalize()
+       }
+       return {pivot,basis,read}
+     }
+     throw Error('Pilot iris chart '+side)
+   })
+   const smooth=T.MathUtils.smoothstep,period=ctx.config.geometry.boat.period
+   const schedule=[.037,.126,.17,.251,.331,.377,.449,.512,.608,.699,.762,.846,.917,.978]
+   const window=(t:number,from:number,to:number)=>smooth(t,from-.052,from+.043)*(1.-smooth(t,to-.028,to+.068))
+   const target=V()
+   let blink=0,limit=0
+   const start=V(),front=V(),fixation=V()
+   function update(t:number,strain:number){
+      const clock=((t%period)+period)%period
+      const u=clock/period,phase=u*Math.PI*2
+      blink=0
+      for(const event of schedule){
+         const d=clock-event*period
+         if(d>-.109&&d<.164)blink=Math.max(blink,smooth(d,-.098,-.014)*(1.-smooth(d,.023,.149)))
+      }
+      const pinch=.078*strain+.012*(1.+Math.sin(phase*17))
+      for(const {weights,l,r} of lids){
+         weights[l]=pinch+(.858-pinch)*blink
+         weights[r]=.012+pinch+(.849-pinch)*blink
+      }
+      // The skiff travels towards decreasing x. The pilot faces the
+      // landing beside the stern. Follow the bank for one fixating
+      // interval, saccade to the next one, then glance down at the wake.
+      // The interval count is integral so the first and last poses agree.
+      const glance=window(clock,.173*period,.193*period)+window(clock,.326*period,.35*period)+window(clock,.752*period,.78*period)
+      start.set(0,0,0);front.set(0,0,0)
+      for(const eye of eyes){
+         eye.pivot.quaternion.copy(eye.basis)
+         eye.pivot.updateMatrixWorld(true)
+         front.add(eye.read());start.add(origin)
+      }
+      start.multiplyScalar(.5);front.normalize()
+      const jump=39*u+.266+.094*Math.sin(phase*6)
+      const unit=jump-Math.floor(jump)
+      const passed=unit-smooth(unit,.913,1.)
+      const travel=ctx.config.geometry.boat.from-ctx.config.geometry.boat.to
+      const slide=(passed-.471)*travel/39
+      const depth=3.578+.162*Math.cos(phase*4)-1.292*glance
+      const behind=2.974+slide+.118*Math.sin(phase*4-.72)-.96*glance
+      // Constrain elevation by the actual eye opening as the back
+      // pitches. Intersect the shared sightline with the local water
+      // plane or the rise/run envelope of the five wet stone treads.
+      const pitch=T.MathUtils.clamp(front.y+.016*Math.sin(phase*13)-.049*glance-.0035,-.467,-.136)
+      const bearing=Math.atan2(front.x,-front.z)
+      const angle=.66*bearing+.34*Math.atan2(behind,depth)+.017*Math.sin(phase*33)
+      const reach=Math.sqrt(1.-pitch*pitch)
+      fixation.set(reach*Math.sin(angle),pitch,-reach*Math.cos(angle))
+      const run=.16/.34
+      const wet=(start.y-.013)/(-pitch)
+      const stone=(start.y-.96+(start.z-1.652)*run)/Math.max(.12,-pitch-run*fixation.z)
+      target.copy(start).addScaledVector(fixation,Math.min(wet,stone))
+      limit=0
+      for(const eye of eyes){
+         eye.read()
+         e.copy(target).sub(origin).normalize()
+         const radians=at.angleTo(e)
+         limit=Math.max(limit,radians)
+         q.setFromUnitVectors(at,e)
+         if(radians>.503)q.identity().slerp(new T.Quaternion().setFromUnitVectors(at,e),.503/radians)
+         rotateWorld(eye.pivot,q)
+      }
+   }
+   function info(){
+      const error=eyes.map(eye=>{
+         eye.read()
+         return at.angleTo(aim.copy(target).sub(origin))*180/Math.PI
+      })
+      return {blink,layers:lids.length,angle:limit*180/Math.PI,target:target.toArray(),error}
+   }
+   return {update,info,closures:schedule.map(u=>u*period)}
+ }
+ const attending=pilotEyes()
  function tick(t:number,count:number,seek:boolean){
    patrons.forEach(p=>p.tick(t,count,seek))
    primary(t)
@@ -963,6 +1248,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    rotateWorld(spine[0],new T.Quaternion().setFromAxisAngle(yAxis,-.21*bowDrift))
    rotateWorld(spine[3],new T.Quaternion().setFromAxisAngle(yAxis,.1701*bowDrift))
    rotateWorld(spine[1],new T.Quaternion().setFromAxisAngle(xAxis,.114*bowDrift))
+   attending.update(t,exert)
    const lift=.017*Math.cos(t*2.3)
    conical.position.copy(hull.worldToLocal(skull.getWorldPosition(V()))).add(V(.009,.111,.022))
    conical.rotation.set(.272+lift+.176*exert,0,-.115-.104*exert)
@@ -1087,6 +1373,21 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
      position(t)
      envelopeVertices+=verifyEnvelopes()
    }
+   // Sample in simulation seconds, including the instant of closure and
+   // recovery on both sides. These tests never run in the live frame loop.
+   const period=ctx.config.geometry.boat.period
+   const views=new Set([...phases,...Array.from({length:217},(_,i)=>i*period/216)])
+   for(const t of attending.closures)for(const d of [-.121,0,.182])views.add(t+d)
+   const sight={method:'Pupil UV interpolated on the animated mesh. Error to a shared finite point in degrees. Does not test visibility through the lids or the scene.',period,samples:views.size,layers:attending.info().layers,closures:attending.closures.length,peaks:0,open:0,maxError:0,maxAngle:0,peakAt:0}
+   for(const t of [...views].sort((a,b)=>a-b)){
+     position(t)
+     const state=attending.info()
+     if(state.blink>.999&&attending.closures.includes(t))sight.peaks++
+     if(state.blink<.001)sight.open++
+     if(state.angle>sight.maxAngle)sight.peakAt=t
+     sight.maxAngle=Math.max(sight.maxAngle,state.angle)
+     sight.maxError=Math.max(sight.maxError,...state.error)
+   }
    const start=17.12,end=start+ctx.config.geometry.boat.oarCycle
    const samples=new Set([start,end,18.8,18.956,19.114,19.2].filter(t=>t>=start&&t<=end))
    for(let i=Math.ceil(60*start);i<=Math.floor(60*end);i++)samples.add(i/60)
@@ -1141,7 +1442,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
      sample('hand-rig',wristGap,t)
    }
    for(const a of Object.values(frames))for(let k=0;k<a.length;k++)a[k]=Number(a[k].toFixed(3))
-   return {steps:times.length,times,envelopeVertices,phases,seated:supports,panels:{pattern:panelPattern(rower),shots:drapeShots},clearance:{sleeveVertices:sleeves.map(a=>a.length),canopyVertices:canopy.length,skinVertices:[head.length,...arms.map(a=>a.length)],method:'support-plane lower bound. Bind-space y > 1.394 m, abs(x) < .126 m vs both forearms/hands (y <= 1.34 m, abs(x) >= .302 m) separately and a .080 m radius oar envelope, x = [-.864,1.566] in oar coordinates. Also compares head vs sleeve mesh beyond abs(x) >= .25 m in bind space, and hat plus woven welt vs each arm and sleeve separately. At discrete poses only.'},units:'mm,s,mm,s',reading:'min / time / max / time. Skinned vertex to shaft by dominant bone. Nominal inner cone and band to hair cap.',frames}
+   return {steps:times.length,times,envelopeVertices,phases,sight,seated:supports,panels:{pattern:panelPattern(rower),shots:drapeShots},clearance:{sleeveVertices:sleeves.map(a=>a.length),canopyVertices:canopy.length,skinVertices:[head.length,...arms.map(a=>a.length)],method:'support-plane lower bound. Bind-space y > 1.394 m, abs(x) < .126 m vs both forearms/hands (y <= 1.34 m, abs(x) >= .302 m) separately and a .080 m radius oar envelope, x = [-.864,1.566] in oar coordinates. Also compares head vs sleeve mesh beyond abs(x) >= .25 m in bind space, and hat plus woven welt vs each arm and sleeve separately. At discrete poses only.'},units:'mm,s,mm,s',reading:'min / time / max / time. Skinned vertex to shaft by dominant bone. Nominal inner cone and band to hair cap.',frames}
  }
  // Sample the transported cloth at rest once per cast. Subsequent poses
  // fade the local occlusion independently as each fingertip withdraws.
@@ -1149,7 +1450,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    if(o instanceof T.SkinnedMesh&&o.material.name.startsWith('Skin'))fingerRest(o,[motion.lapTime],false)
  })
  return {tick,contacts,crew,influenceBoxes,lapPoints,pads:padsPos,toes,feet:feetPos,reset(){patrons.forEach(p=>p.clear())},info(){
-    return {pose:segment,t:tNow,coatLinear:Array.from(dye,c=>c.toArray()),visitors:patrons.map(p=>p.info()),root:actor.getObjectByName('pelvis')!.getWorldPosition(V()).toArray(),eyes:face.getWorldPosition(V()).toArray(),
+    return {pose:segment,t:tNow,freeTips:actor.userData.freeTips,pilotSight:attending.info(),coatLinear:Array.from(dye,c=>c.toArray()),visitors:patrons.map(p=>p.info()),root:actor.getObjectByName('pelvis')!.getWorldPosition(V()).toArray(),eyes:face.getWorldPosition(V()).toArray(),
      bowl:bowl.position.toArray(),middle:touch.getWorldPosition(V()).toArray(),right:hand.getWorldPosition(V()).toArray(),grip:grip.toArray(),feet:feetPos.map(v=>v.toArray()),
      hatClearance,maxAnkleTrackErrorM:maxGap,rowFingerDistanceM:ferryGap,rowWristErrorM:wristGap,rowFootErrorM:footGap,shaftIntersectionM:penetration,clips:model.animations.map((a:any)=>[a.name,a.duration,a.tracks.length])}
  },dispose(){

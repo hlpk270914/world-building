@@ -134,7 +134,9 @@ kept=[]
 for v in bm.verts:
     x,y,z=v.co
     # Only the exposed skin is kept. Complete cloth shells replace the covered areas.
-    if v.index<13380 and ((z>1.389 or z>1.306 and abs(x)<.076) and abs(x)<.175 or abs(x)>.371 and z<1.137):
+    # Retain the shoulder flanks below the turn of the collar. A flat
+    # x cut left the free edge higher than the stand when leaning forward.
+    if v.index<13380 and (z>1.306 and abs(x)<.175 or abs(x)>.371 and z<1.137):
         kept.append(v.index)
 allowed=set(kept)
 bmesh.ops.delete(bm,geom=[v for v in bm.verts if v.index not in allowed],context='VERTS')
@@ -156,6 +158,7 @@ for ob in [body,*fits]:armature_obj(ob)
 # Lift and sweep the fringe along the frontal dome. Add tapered flyaways and
 # small locks across the silhouette with their roots tucked into the surface.
 nape_slots=[]
+temple_guides=[]
 def groom(hair):
     from mathutils.bvhtree import BVHTree
     rand=random.Random(232)
@@ -614,6 +617,34 @@ def groom(hair):
                 if k:
                     h=first+k*2
                     faces.append((h-2,h-1,h+1,h));idx.append(tone)
+    # Short temple locks start along the ear, turn forward, then taper
+    # towards the cheek. Reserve edge pairs here. The final skin surface
+    # is available below, after the ear and temple have been shaped.
+    rng=random.Random(778093)
+    for side in (-1,1):
+        for group in range(41):
+            base=.061+.042*(group+.37*rng.random())/41.
+            cover=smooth((base-.075)/.023)
+            edge=1.496+.0167*(1.-smooth((base-.054)/.016))+.007*cover+.030*smooth((base-.09)/.015)
+            edge+=.00174*sin(base*471.+side)+.0013*side+.0012*cos(749.*base)
+            opening=.0027+.011*cover
+            length=rng.uniform(.0086,.0196)+.009*cover
+            bend=rng.uniform(-.0017,.0025)
+            for _ in range(rng.randint(3,6)):
+                forward=base+rng.uniform(-.0011,.0014)
+                end=edge+rng.uniform(-.0053,.0053)
+                rise=length*rng.uniform(.97,1.326)+.00278
+                turn=opening+rng.uniform(-.0032,.004)
+                width=rng.uniform(.000091,.000228)
+                lift=rng.uniform(.00071,.00189)
+                tone=0 if rng.random()>.239 else 1
+                offset=len(verts)
+                temple_guides.append((offset,side,forward,end,rise,turn,bend,width,lift))
+                for k in range(6):
+                    verts.extend((V((side*.068,-forward-.00007,1.502-.011*k/5.)),V((side*.068,-forward+.00007,1.502-.011*k/5.))))
+                    if k:
+                        h=offset+k*2
+                        faces.append((h-2,h-1,h+1,h)[::-side]);idx.append(tone)
     mesh=bpy.data.meshes.new('Combed hair')
     mesh.from_pydata(verts,[],faces);mesh.update()
     assert len(density_at)==nx*ny+12*19*2+nx2*ny2
@@ -999,12 +1030,12 @@ def fit_neck():
     for v in body.data.vertices:
         p=v.co
         u,y,z=abs(p.x)*1000.,p.z*1000.,-p.y*1000.-6.
-        if not(1300.<y<1422.) or u>=140.:continue
+        if not(1300.<y<1422.) or u>=176.:continue
         side=arc((u-17.)/31.)
         last=1406.+8.3*arc((9.-z)/29.)
-        reach=arc((y-1302.)/19.)*(1.-arc((y-1389.)/(last-1389.)))
+        reach=max(arc((u-54.)/27.),arc((y-1302.)/19.))*(1.-arc((y-1389.)/(last-1389.)))
         # Upper shoulder seam widens below the stand.
-        radius=65.6+13.1*(1.-arc((y-1317.)/52.))
+        radius=64.12+13.4*(1.-arc((y-1317.)/52.))
         t=z/max(1.,math.hypot(u,z))
         radius-=3.4*max(0.,-t)*arc((y-1333.)/37.)
         delta=math.hypot(u,z)-radius
@@ -1014,6 +1045,25 @@ def fit_neck():
         p.y=-(6.+m*z)*.001
     body.data.update()
 fit_neck()
+
+# The free edge lies inside the collar, below its turned seam. Attach
+# that edge to the same thoracic bone as the seam. Upper neck and jaw
+# retain the original rotation. Do not let moving clavicles pull the
+# concealed side of the neck out through either layer.
+def stand_weights():
+    thorax=body.vertex_groups['spine_03']
+    for v in body.data.vertices:
+        x,y,z=v.co
+        if not (1.297<z<1.401 and abs(x)<.116):continue
+        u=arc((z-1.348)/.053)
+        old=[(g.group,g.weight) for g in v.groups if g.weight>0.]
+        for index,weight in old:
+            if index==thorax.index:continue
+            if u<.0001:body.vertex_groups[index].remove([v.index])
+            else:body.vertex_groups[index].add([v.index],u*weight,'REPLACE')
+        thorax.add([v.index],1.-u+u*dict(old).get(thorax.index,0.),'REPLACE')
+    body.data.update()
+stand_weights()
 
 # Fit the cut line to the real intersection between hair and neck at rest.
 # A rigid head weight at the nape slips under the skin when looking down.
@@ -1067,6 +1117,34 @@ def fit_nape():
         for v in ob.data.vertices:
             if v.co.z>1.513:v.co=settle(v.co)
         ob.data.update()
+    shell=BVHTree.FromPolygons([v.co for v in hair.data.vertices],[list(f.vertices) for f in hair.data.polygons])
+    root_error=0.
+    for first,side,depth,bottom,rise,turn,bend,wide,lift in temple_guides:
+        points=[]
+        vector=V((-side,0.,0.))
+        for k in range(6):
+            t=k/5.
+            h=bottom+rise*(1.-t)
+            a=depth-turn*(1.-t)**1.54+bend*sin(t*pi)
+            origin=V((side*.111,-a,h))
+            root=skull.ray_cast(origin,vector,.09)[0]
+            cap=shell.ray_cast(origin,vector,.09)[0]
+            if root is None:raise ValueError(('missing skin at temple',side,a,h))
+            inset=0. if cap is None else max(0.,min(.009,side*(cap.x-root.x)))
+            amount=arc(t/.34)*(1.-arc((t-.37)/.63))
+            off=-.000203+.00077*arc(t/.47)+lift*sin(t*pi)*(.82+.18*t)+.993*inset*amount
+            if not k:root_error=max(root_error,abs(off))
+            points.append(root+V((side*off,0.,0.)))
+        outward=V((side,0.,0.))
+        for k,p in enumerate(points):
+            t=k/5.
+            tangent=points[min(5,k+1)]-points[max(k-1,0)]
+            w=outward.cross(tangent).normalized()*(wide*(.203+.797*(1.-t**1.67)))
+            tuft.data.vertices[first+2*k].co=p+w
+            tuft.data.vertices[first+2*k+1].co=p-w
+    assert root_error<.00034
+    print('Temple guide centres',len(temple_guides),root_error*1000.)
+    tuft.data.update()
     skin=surface(body,base)
     hat=surface(hair,hair.data)
     body.modifiers.remove(smooth)
@@ -1463,7 +1541,16 @@ def loft(name,sections,m,segments=38,fold=.004,thick=.003,stripes=()):
                         k=prev+(k-prev)*arc((q-.299)/.121)
                     k*=min(1.,max(0.,(1.-q)*17.5))*min(1.,max(0.,q*10.))
             if name.startswith('sleeve'):k*=1.-.948*arc((q-.682)/.151)
+            # Turn the shoulder fabric into the stand collar, between the
+            # linen facing and its binding. The top seam follows the same
+            # offset ellipse. Keep the ripples in the shoulder below it.
+            if name=='Tailored jacket':k*=1.-.946*arc((p.z-1.339)/.024)
             point=p+rad+rad.normalized()*k
+            if name=='Tailored jacket' and point.y<-.056 and p.z>1.33:
+                # The linen is drawn in below the split in the braid.
+                # Recess the front edge under the fold, not the whole neck.
+                tuck=math.exp(-((point.x-.021)/.036)**2)
+                point.y+=.00515*tuck*arc((p.z-1.33)/.022)
             # Linen returns under the indigo binding. The fold has the
             # same centreline and crease angle in all three layers.
             if name.startswith('sleeve') or name in ['Cuff seam','Cuff braid']:
@@ -1503,12 +1590,26 @@ def loft(name,sections,m,segments=38,fold=.004,thick=.003,stripes=()):
                 if name=='Raised collar':
                     # Keep the running stitch 5 mm below the rolled edge
                     # when specifying extra rings on the turned-in facing.
-                    folds=(0.,.173,.387,.59,.65,.707,.766,.826,.929,1.)
+                    folds=(0.,.173,.387,.59,.65,.707,.766,.826,.863,.886,.901,.914,.924,.935,.946,.959,.974,.988)
                     assert len(folds)==total
                     lo,hi=folds[i-1:i+1]
                 else:lo,hi=(i-1)/(total-1),i/(total-1)
                 uvs.extend([(j/segments,lo),((j+1)/segments,lo),((j+1)/segments,hi),(j/segments,hi)])
 
+    if name=='Raised collar':
+        # Continue the facing inwards to the shoulder yoke. A low
+        # camera looking into a lifted collar must meet fabric before
+        # it can reach the unlined reverse of the back panel. Close the
+        # concealed opening under the free edge of the truncated neck.
+        first=len(verts)-segments
+        centre=len(verts)
+        verts.append(V((0.,-.002,1.275)))
+        weights.append(weights[first])
+        for j in range(segments):
+            a=first+j;b=first+(j+1)%segments
+            faces.append([a,b,centre])
+            for i in (a,b,centre):
+                uvs.append((.5+verts[i].x*4.61,.744+(verts[i].y+.002)*4.61))
     if name=='Tailored jacket' or name.startswith('sleeve'):
         cloth[name]=(verts,faces,weights,segments)
         return
@@ -1702,10 +1803,10 @@ def vest(name,sec,m,fold=.004):
             p.y+=.0037*slit
         obj.data.update()
     return obj
-profile=[(.783,.002,.216,.155),(.795,.003,.218,.157),(.82,.005,.214,.151),(.85,.007,.207,.149),(.92,.012,.187,.143),(.964,.014,.166,.133),(.983,.015,.162,.13),(1.002,.015,.163,.127),(1.025,.009,.17,.135),(1.045,.004,.183,.14),(1.061,.009,.18,.142),(1.09,.008,.181,.142),(1.14,.008,.186,.143),(1.18,.002,.202,.146),(1.229,.003,.21,.139),(1.26,.005,.215,.137),(1.288,.009,.22,.127),(1.306,.012,.216,.119),(1.325,.007,.207,.11),(1.347,.006,.16,.097),(1.364,.003,.079,.084)]
+profile=[(.783,.002,.216,.155),(.795,.003,.218,.157),(.82,.005,.214,.151),(.85,.007,.207,.149),(.92,.012,.187,.143),(.964,.014,.166,.133),(.983,.015,.162,.13),(1.002,.015,.163,.127),(1.025,.009,.17,.135),(1.045,.004,.183,.14),(1.061,.009,.18,.142),(1.09,.008,.181,.142),(1.14,.008,.186,.143),(1.18,.002,.202,.146),(1.229,.003,.21,.139),(1.26,.005,.215,.137),(1.288,.009,.22,.127),(1.306,.012,.216,.119),(1.325,.007,.207,.11),(1.347,.006,.16,.097),(1.364,-.004,.0845,.087)]
 vest('Tailored jacket',profile,coat)
 # Fit the wrapped sash after the placket is sewn.
-vest('Raised collar',[(1.331,0.,.0976,.091),(1.355,-.004,.092,.089),(1.384,-.008,.083,.085),(1.392,-.009,.081,.083),(1.395,-.009,.0795,.081),(1.3962,-.009,.0774,.0796),(1.3952,-.009,.0753,.078),(1.391,-.008,.074,.0774),(1.38,-.006,.0763,.0794),(1.372,-.005,.0779,.081)],collar,.00093)
+vest('Raised collar',[(1.331,0.,.0976,.091),(1.355,-.004,.092,.089),(1.384,-.008,.083,.085),(1.392,-.009,.081,.083),(1.395,-.009,.0795,.081),(1.3962,-.009,.0774,.0796),(1.3952,-.009,.0753,.078),(1.391,-.008,.074,.0774),(1.38,-.006,.0763,.0794),(1.372,-.005,.0779,.081),(1.364,-.004,.0781,.081),(1.354,-.003,.0798,.082),(1.343,-.002,.083,.083),(1.321,-.003,.0855,.085),(1.309,-.004,.086,.086),(1.295,-.004,.085,.085),(1.282,-.003,.058,.057),(1.277,-.002,.028,.027)],collar,.00093)
 vest('Collar braid',[(1.343,.001,.106,.099),(1.352,-.004,.1,.097),(1.371,-.007,.093,.094),(1.377,-.008,.091,.094),(1.38,-.01,.09,.094),(1.382,-.01,.087,.091),(1.378,-.008,.081,.088)],border,.00067)
 def blend(a,b,s):
     k=max(0.,min(1.,s));return {a:1.-k,b:k}
