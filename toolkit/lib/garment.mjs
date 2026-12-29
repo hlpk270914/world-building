@@ -7,7 +7,7 @@ import fs from'node:fs'
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
 const med=(values,k=.5)=>[...values].sort((a,b)=>a-b)[Math.max(Math.ceil(values.length*k)-1,0)]
 const stats=values=>[values.reduce((s,x)=>x<s?x:s,Infinity),med(values),med(values,.95),values.reduce((s,x)=>x>s?x:s,-Infinity)].map(x=>+x.toFixed(3))
-async function loadGeometry(file){
+export async function loadGeometry(file){
  const data=fs.readFileSync(file)
  const source=createHash('sha256').update(data).digest('hex')
  const end=20+data.readUInt32LE(12),meta=JSON.parse(data.subarray(20,end))

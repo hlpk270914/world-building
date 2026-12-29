@@ -174,7 +174,8 @@ async function boot(){
   gradient:pkg.field?{field:new Float32Array(lightingLanes(new Uint8Array(await expand(pkg.field)),pkg.transfer.states.length,true).buffer),metadata:pkg.transfer}:undefined}
  delete pkg.field;delete pkg.motion
  const foley=new Foley(pkg),fx=decorate(ctx)
- if(fx.prepare)await fx.prepare()
+ const pipeline=config.style==='quay'&&!gray&&config.sharedDisplay!==false&&T.REVISION==='188'
+ if(fx.prepare&&!pipeline)await fx.prepare()
  // Keep skinning, morphs, alpha cutouts, depth order and cascades on the
  // real model. Reset the surface after texturing and before physical light.
  if(gray){
@@ -780,8 +781,23 @@ async function boot(){
     renderer.setRenderTarget(pre)
     const reflected=combined?main:renderer.compileAsync(scene,cam)
     renderer.setRenderTarget(null)
-    await Promise.all([main,reflected])
-    pre.dispose()
+    // The depth batches are only used by secondary passes. Build
+    // the index ranges and shadow cells while ANGLE compiles the visible
+    // surfaces. Defer the first pose and visible frame until both finish.
+    // Elapsed from navigation, including file parsing. The compiler
+    // does not report a reliable linear percentage. Query no GPU state
+    // while the programs are pending, and retire the timer on failure.
+    const tier=eco?'轻量':quality==='high'?'最高':'中档'
+    const adapter=slow?'软件渲染':integrated?'核显':hardware.replace(/^GeForce /,'').slice(0,19)
+    const elapsed=()=>{
+       if(!window.__failure)label('reading',adapter+' · '+tier+' · 已用 '+Math.floor(performance.now()/1000)+' 秒')
+    }
+    elapsed()
+    const clockId=window.setInterval(elapsed,1000)
+    try{
+       if(fx.prepare&&pipeline)await fx.prepare()
+       await Promise.all([main,reflected])
+    }finally{window.clearInterval(clockId);pre.dispose()}
     mark('precompiled')
  }
  draw(false)

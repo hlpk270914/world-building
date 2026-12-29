@@ -72,6 +72,144 @@ def recut(panel,src,ob):
             group.add(vertices,w,'REPLACE')
     ob.data.update()
     adapted[src.name]=dict(source=len(ix),edited=changed,maximumBasisDistanceMM=worst*1000)
+# The delivered GLB refines the cheek and chin after one subdivision
+# step. Cycles retains the original cage, relative keys, weights and two
+# render subdivisions. Apply the same smooth field separately to the
+# cage and every expression, before skinning. No vertex is snapped to
+# a rendered triangle. Input and output are in glTF's Y-up coordinates.
+def expression_delta(points):
+    x,y,z=points.astype(np.float64).T
+    X,H,Z=x*1000,y*1000,z*1000
+    u=np.abs(X)
+    def step(x,a,b):
+        p=np.clip((x-a)/(b-a),0.,1.)
+        return p*p*(3.-2.*p)
+    def bell(x,y,w,h):
+        i,j=(u-x)/w,(H-y)/h
+        return np.exp(-i*i-j*j)
+    signed=np.tanh(X*.113)
+    protect=step(H,1398,1417)*(1-step(H,1505,1516))*(1-step(u,66,87))
+    rim=protect*step(Z,37,91)
+    front=protect*step(Z,96,129)
+    corner=bell(21.7,1451.52,10.61,9.96)
+    chin=bell(1.3,1422.4,23.64,13.44)
+    cheek=bell(38.,1495.6,16.9,12.8)
+    tendon=bell(48.,1457.,17.16,19.55)
+    wing=bell(12.66,1479.5,6.288,4.846)
+    span=bell(15.,1449.5,19.56,13.27)
+    fold=bell(4.68,1443.6,11.682,4.41)
+    upper=bell(4.21,1452.6,12.9,3.16)
+    bridge=bell(2.,1485.,9.63,13.31)
+    tip=bell(0.,1481.4,8.641,5.78)
+    dx=(rim*(signed*(1.61*tendon-2.65*cheek-.38*chin)+.45*tendon-.74*chin)
+        +front*(signed*(1.293*corner+.478*span+.722*wing)-.73*bridge+.29*corner))
+    dy=(rim*((.29+.58*signed)*tendon+(.27-.57*signed)*cheek-.795*chin)
+        +front*((.69-1.116*signed)*corner+.32*upper-.21*fold+.47*tip-.382*wing))
+    dz=(rim*((.858+.437*signed)*tendon-(.796-.39*signed)*cheek+1.532*chin)
+        +front*(.65*tip-.14*bridge+.449*wing-.42*upper+.659*fold-1.071*corner
+          -.641*bell(2.3,1438.1,14.2,4.021)-.48*bell(.0,1425.7,4.1,5.3)))
+    return np.column_stack((dx,dy,dz))*.001
+
+def shape_cage(data,samples):
+    if not data.shape_keys or not data.shape_keys.use_relative:
+        raise ValueError('Original relative expression keys required')
+    keys=list(data.shape_keys.key_blocks)
+    if any(k.relative_key!=keys[0] for k in keys):
+        raise ValueError('Nested expression shape keys')
+    def apply(vertices):
+        original=np.empty(len(vertices)*3,dtype=np.float32)
+        vertices.foreach_get('co',original)
+        points=original.reshape(-1,3)[:,[0,2,1]]
+        points[:,2]*=-1
+        changes=expression_delta(points)
+        reshaped=(points+changes).astype(np.float32)
+        if not np.isfinite(reshaped).all():raise ValueError('Invalid expression field')
+        reshaped[:,2]*=-1
+        baked=reshaped[:,[0,2,1]].flatten()
+        vertices.foreach_set('co',baked)
+        distance=np.linalg.norm((baked-original).reshape(-1,3),axis=1)
+        return int((distance>1.e-8).sum()),float(distance.max())*1000
+    moved,peak=apply(data.vertices)
+    for k in keys:apply(k.data)
+    data.update()
+    # Sampled offsets include the current expression. A neutral evaluation
+    # may differ where the expression is active. Report it separately.
+    test=expression_delta(samples[:,:3])
+    drift=1000*np.linalg.norm(samples[:,3:]-test,axis=1)
+    close=int((drift<=.00025).sum())
+    if not moved or not close or not np.isfinite(drift).all():
+        raise ValueError('Missing shared neutral support')
+    return dict(method='source cage and all expression keys',control=len(samples),
+        cage=len(data.vertices),moved=moved,peakMM=peak,expressions=len(keys)-1,
+        neutralAgreement=close,expressionToNeutralMaxMM=float(drift.max()))
+
+# Transfer the phase-specific garment offsets, jaw field and six arm
+# transforms. Work on the appended source after any other cast copies exist.
+# Keep the authored topology, rig, shading, modifiers and expression channels.
+def keeper_fit(keeper,actor,parts):
+    from mathutils.kdtree import KDTree
+    import re
+    result={'patterns':{},'bones':{}}
+    labels={}
+    def tag(name):
+        return re.sub(r'[^A-Za-z0-9_]+','',name.replace(' ','_'))
+    for ob in parts:
+        if ob.type=='MESH':
+            labels.setdefault(tag(ob.name),[]).append(ob)
+    for name,item in keeper['surfaces'].items():
+        # Multi-material primitives are split at export. Only use the
+        # source with the matching name and neutral vertex positions.
+        matches=labels.get(name) or labels.get(re.sub(r'_\d+$','',name),[])
+        if len(matches)!=1:raise ValueError(('keeper source',name,[x.name for x in matches],sorted(labels)))
+        ob=matches[0]
+        data=ob.data
+        samples=np.frombuffer(base64.b64decode(item['offsets']),dtype=np.float32).reshape(-1,6)
+        if not len(samples) or len(samples)!=item['count'] or not np.isfinite(samples).all():raise ValueError(('keeper chart',name))
+        if name=='Face_and_hands':
+            result['patterns'][name]=shape_cage(data,samples)
+            continue
+        tree=KDTree(len(data.vertices))
+        for v in data.vertices:tree.insert(v.co,v.index)
+        tree.balance()
+        moves={}
+        worst=0.
+        for p in samples:
+            point=to_b(p[:3])
+            delta=to_b(p[3:])
+            _,i,d=tree.find(point)
+            if d>.00001:raise ValueError(('keeper anchor mismatch',name,i,d,list(point)))
+            worst=max(d,worst)
+            for _,j,dist in tree.find_range(point,max(.00000035,d+.0000001)):
+                if j in moves and (moves[j]-delta).length>.00001:raise ValueError(('unequal offsets',name,j))
+                moves[j]=delta
+            if i not in moves:moves[i]=delta
+        keys=list(data.shape_keys.key_blocks) if data.shape_keys else []
+        for i,delta in moves.items():
+            # Apply the evaluated correction once. Moving all relative
+            # keys by the same amount preserves the source expression.
+            for key in keys:key.data[i].co+=delta
+            data.vertices[i].co+=delta
+        data.update()
+        result['patterns'][name]=dict(control=len(samples),moved=len(moves),peakMM=1000*max(d.length for d in moves.values()),matchMM=1000*worst)
+    # Freeze the original action at the reference time before solving
+    # the local pose for the two parent chains, shoulder to hand.
+    rest={b.name:b.matrix_basis.copy() for b in actor.pose.bones}
+    actor.animation_data_clear()
+    for b in actor.pose.bones:b.matrix_basis=rest[b.name]
+    bpy.context.view_layer.update()
+    for side in ['l','r']:
+        for joint in ['upperarm','lowerarm','hand']:
+            name=joint+'_'+side
+            bone=actor.pose.bones[name]
+            target=matrix(keeper['pose'][name])@bone.bone.matrix_local
+            bone.matrix_basis=bone.bone.convert_local_to_pose(target,bone.bone.matrix_local,parent_matrix=bone.parent.matrix,parent_matrix_local=bone.parent.bone.matrix_local,invert=True)
+            bpy.context.view_layer.update()
+            actual=bone.matrix.copy()
+            residual=max(((actual@V(q))-(target@V(q))).length for q in [(0.,0.,0.),(.1,0.,0.),(0.,.1,0.),(0.,0.,.1)])
+            if residual>.00015:raise ValueError(('keeper arm pose',name,residual))
+            result['bones'][name]=dict(markerMM=residual*1000)
+    return result
+keeper_report=None
 actors=[]
 if J.get('actor'):
     # Append the original action and materials. No web frame or proxy mesh for the keeper.
@@ -125,6 +263,8 @@ if J.get('actor'):
             for child in bone.children:pose(child)
         for r in pilot.pose.bones:
             if not r.parent:pose(r)
+    if sync.get('keeper'):
+        keeper_report=keeper_fit(sync['keeper'],actor,actors)
 # Apply the world matrices in hierarchy order (animated windows, boat, rod,
 # ceremonial rings and hanging silk). The high relief stays three-dimensional.
 for ob in sorted(s.objects,key=lambda a:len(a.parent_recursive) if hasattr(a,'parent_recursive') else 0):
@@ -394,7 +534,7 @@ s.render.filepath=str(out/'cycles.png')
 bpy.context.view_layer.update()
 assert abs(2*atan(12/data.lens)-math.radians(f))<.00001
 assert 'FINISHED' in bpy.ops.render.render(write_still=True)
-(out/'reference.json').write_text(json.dumps(dict(source='high editable original',pilotPanels=adapted,actorParts=len(actors),pilotBones=len(sync['pilot']),cast=len(sync.get('background',[])),
+(out/'reference.json').write_text(json.dumps(dict(source='high editable original',pilotPanels=adapted,keeperFit=keeper_report,actorParts=len(actors),pilotBones=len(sync['pilot']),cast=len(sync.get('background',[])),
     hemi=hemi,lights=len(sync['lights']),environment=hdr,transform='AgX, sRGB',linearExposure=sync['exposure'],ev=s.view_settings.exposure,
     lens=data.lens,verticalFov=f,camera=sync['cam'],seed=c['seed'],width=W,height=H,engine='Cycles CPU',samples=s.cycles.samples,denoising=s.cycles.denoiser,
     t=t,hour=hour,proceduralGeometry=len(sync['meshes']),artTextures=len(images),

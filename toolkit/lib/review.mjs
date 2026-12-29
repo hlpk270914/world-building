@@ -409,6 +409,15 @@ export async function review(j,opts={}){
           const {sit,tea,rise}=obj(join(j.project,'choreography.json'))
           const restTimes=[[sit[1],tea.reach[0]],[tea.release[1],rise[0]]].flatMap(([a,b])=>[.08,.34,.61,.96].map(k=>Math.round((a+k*(b-a))*60)/60))
           summary.contacts=await p.evaluate(t=>window.__world.contacts(t),restTimes)
+          const fold=summary.contacts.sleeves
+          const seconds=obj(join(stepDir(j,'performer'),'motion.json')).seconds
+          assert(fold?.hz===60&&fold.seconds===seconds&&fold.poses===Math.ceil(seconds*60)+1,'incomplete arm sweep')
+          assert.equal(fold.sides.length,2)
+          for(const side of fold.sides){
+             assert(side.samples===fold.poses&&side.adjusted>0&&side.elbowMM>0&&side.elbowMM<52,'missing or excessive sleeve deflection')
+             assert(side.wristMM<.02&&side.wristDegrees<.02,'wrist drift on sleeve correction')
+          }
+          for(const key of ['keeper','pilot'])assert(fold.growth[key]>0,'missing jaw fibres on '+key)
           const lap=summary.contacts.lap
           assert.deepEqual(lap.frames.map(f=>f.t),restTimes)
           for(const row of lap.frames){

@@ -26,6 +26,7 @@ const help=`World · local production   ${publicSpec()}
   node world.mjs resume <run> [--reserve-gib N]
   node world.mjs deliver <run> --version v1.0.0 [--proof-only] [--reserve-gib N]
   node world.mjs variants <run> [--only all|codecs|geometry|lod|meshopt|ktx2-normal]
+  node world.mjs lining <run> [--quick]
   node world.mjs check <run> [--faults] [--sequence] [--manual]
   node world.mjs archive <run> --dry-run --version v1.0.0
   node world.mjs finalize <run> --approved v1.0.0
@@ -89,11 +90,12 @@ async function execute(j,name,o){
  case 'benchmark':return (await import('./lib/benchmark.mjs')).benchmark(j,o)
  case 'render':return (await import('./lib/movie.mjs')).movie(j,await build(j),o)
  case 'variants':return (await import('./lib/variants.mjs')).variants(j,o)
+ case 'lining':return (await import('./lib/lining.mjs')).lining(j,o)
  case 'check':return (await import('./lib/checks.mjs')).check(j,o)
  case 'resume':{
    let next=j.prior?.op||'build'
    if(['publish','continue','archive','finalize','clean','restore'].includes(next))throw Error('Use the explicit release or restore command again after checking state.')
-   if(!['bake','build','review','deliver','render','compare','roam','benchmark','check','variants'].includes(next))next='build'
+   if(!['bake','build','review','deliver','render','compare','roam','benchmark','check','variants','lining'].includes(next))next='build'
    const more={...j.prior?.options,...o}
    delete more['interrupt-after']
    j.data.pending={op:next,options:more,start:now()}

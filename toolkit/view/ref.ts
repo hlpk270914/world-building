@@ -1,6 +1,49 @@
 import * as T from 'three'
 import {eachMesh} from './core'
 import type {Context} from './core'
+// The reference render uses the live rest correction at its exact
+// expression phase. Retain the original charts only during review.
+const bases=new WeakMap<T.BufferGeometry,T.BufferGeometry>()
+export function rememberCut(edited:T.BufferGeometry,source:T.BufferGeometry){
+ if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).has('review'))bases.set(edited,source)
+}
+
+function keeperFit(person:T.Object3D,encode:(a:ArrayBufferView)=>string){
+ const inverse=person.matrixWorld.clone().invert()
+ const pose:Record<string,number[]>={},surfaces:Record<string,any>={}
+ eachMesh(person,o=>{
+    if(!(o instanceof T.SkinnedMesh))return
+    for(const [j,bone] of o.skeleton.bones.entries()){
+       if(!/^(upperarm|lowerarm|hand)_[lr]$/.test(bone.name)||pose[bone.name])continue
+       pose[bone.name]=inverse.clone().multiply(bone.matrixWorld).multiply(o.skeleton.boneInverses[j]).multiply(o.bindMatrix).toArray()
+    }
+    const g=o.geometry,src=bases.get(g)
+    if(!src)return
+    const p=src.getAttribute('position'),q=g.getAttribute('position')
+    const a=src.morphAttributes.position||[],b=g.morphAttributes.position||[],weights=o.morphTargetInfluences||[]
+    if(q.count!==p.count||a.length!==b.length||a.length!==weights.length||a.length&&!src.morphTargetsRelative)throw Error('Changed rest chart '+o.name)
+    const indices:number[]=[],at=new T.Vector3(),dx=new T.Vector3(),dm=new T.Vector3(),ds=new T.Vector3()
+    // Forward only the displacements, measured on the neutral shape.
+    // Blender retains the source topology, smoothing, weights and shaders.
+    for(let i=0;i<p.count;i++){
+       at.fromBufferAttribute(p,i)
+       dx.fromBufferAttribute(q,i).sub(at)
+       for(let k=0;k<a.length;k++)if(weights[k]){
+          dm.fromBufferAttribute(b[k],i).sub(ds.fromBufferAttribute(a[k],i))
+          dx.addScaledVector(dm,weights[k])
+       }
+       if(dx.lengthSq()<=1e-16)continue
+       indices.push(at.x,at.y,at.z,dx.x,dx.y,dx.z)
+    }
+    if(indices.length){
+       if(o.name in surfaces)throw Error('Duplicate cut '+o.name)
+       surfaces[o.name]={count:indices.length/6,offsets:encode(new Float32Array(indices))}
+    }
+ })
+ if(Object.keys(pose).length!==6||!surfaces.Tailored_jacket||!surfaces.Face_and_hands)throw Error('Incomplete keeper fit')
+ return {pose,surfaces}
+}
+
 // Copy only the edited pilot panels. The original high-resolution
 // Blender mesh receives the corresponding rest offsets before posing.
 export function panelPattern(person:T.Object3D){
@@ -97,7 +140,8 @@ export function synchronize(ctx:Context,shoots=false){
    background.push(data)
  }
  const hemi={sky:ctx.hemi.color.toArray(),ground:ctx.hemi.groundColor.toArray(),strength:ctx.hemi.intensity}
- return {hemi,moving,lights,paint,paints,meshes,pilot,background,exposure:renderer.toneMappingExposure,environment:scene.environmentIntensity,gray:ctx.gray,cam:[cam.position.toArray(),cam.getWorldDirection(new T.Vector3()).add(cam.position).toArray(),cam.fov]}
+ const keeper=!shoots&&ctx.actor&&ctx.config.style==='quay'?keeperFit(ctx.actor.scene,encode):undefined
+ return {hemi,moving,lights,paint,paints,meshes,pilot,background,keeper,exposure:renderer.toneMappingExposure,environment:scene.environmentIntensity,gray:ctx.gray,cam:[cam.position.toArray(),cam.getWorldDirection(new T.Vector3()).add(cam.position).toArray(),cam.fov]}
 }
 
 // Diagnostic geometry pass only. The colour render, adjustable lights and

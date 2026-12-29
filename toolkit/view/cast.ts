@@ -1,7 +1,7 @@
 import * as T from 'three'
 import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js'
-import {eachMesh} from './core'
-import {panelPattern} from './ref'
+import {eachMesh,seed} from './core'
+import {panelPattern,rememberCut} from './ref'
 import {fit,rushHat,fitPilot,pilotStation} from './tailor'
 import type {Context} from './core'
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
@@ -15,6 +15,150 @@ function action(root:T.Object3D,clips:T.AnimationClip[]){
    for(const a of clips){const ac=mixer.clipAction(a);ac.enabled=true;ac.paused=false;ac.time=t}
    mixer.update(0)
  }}
+}
+// Ease the padded shoulders into the upper arm. Work in the rest
+// coordinates shared by the jacket, both edges of the placket, toggles
+// and their stitching. Leave a full band around the neck and wrists.
+function settleCloth(root:T.Object3D){
+ const {abs,exp,sin,tanh}=Math,step=T.MathUtils.smoothstep
+ const bell=(v:number)=>exp(-v*v)
+ const crease=(v:number)=>.688*bell(.79*(v+1.47))+.396*bell(.936*(v-1.39))-bell(v)
+ function cloth(x:number,y:number,z:number,out:T.Vector3){
+    const X=x*1000,H=y*1000,Z=z*1000,u=abs(X)
+    const waist=step(H,1026,1146)
+    const active=waist*(1-step(u,274,365))*(1-step(H,1291,1327)*(1-step(u,87,136)))
+    if(active<1.e-6)return out.set(x,y,z)
+    const side=tanh(X*.051)
+    const panel=1-step(u,158,249),sleeve=step(u,139,233)
+    const arch=step(H,1148,1308)
+    const tip=step(u,88,253)*arch
+    const ridge=bell((u-183)/65)*step(H,1265,1362)
+    const inset=step(u,31,197)*(8.4+6.5*arch)+5.1*tip
+    const peak=sleeve*step(H,1181,1328)
+    const tight=step(u,208,278)*(u-466.+.694*(H-933.))
+    const taper=step(u,175,284)*(H-1496.+1.081*u)
+    const dx=-side*(inset-.627*ridge+.043*tight)
+    const dy=-(12.6+1.42*side)*tip-(2.9-.64*side)*ridge-3.73*peak-.047*taper
+    const front=step(Z,46,111)
+    const back=1-step(Z,-114,-41)
+    const bust=panel*(.58+.42*bell((H-1231)/74))
+    const slope=-(front*13.42-back*8.71)*bust
+    const sleeveDepth=-(Z-8)*.126*sleeve*step(H,1076,1203)
+    const forward=tip*(8.7-1.7*side)
+    const strain=step(u,32,162)*(1-step(u,182,234))
+    const cross=H+23*sin(.0171*X+.312)-.082*X
+    const shoulder=H-.298*u-4.9*side-9.4*sin(.031*X+1.63)
+    const armhole=step(H,1138,1237)*strain
+    const draw=armhole*(5.79*crease((shoulder-1207)/14)+4.76*crease((shoulder-1237-.106*X)/12.2))
+    const slack=panel*(4.19*crease((cross-1112)/14.8)+5.23*crease((cross-1161+12.*side)/13.7))
+    const backfold=panel*(4.12*crease((H-1134+.246*X-21*sin(.015*X+.69))/17.)+6.32*crease((H-1229-.21*u+8.3*side)/15.2))
+    const relax=front*(draw+slack)-back*backfold
+    const dz=slope+sleeveDepth+forward+relax
+    return out.set(x+.001*active*dx,y+.001*active*dy,z+.001*active*dz)
+ }
+ const panels=new Set(['Storm blue ramie','Oat linen','Indigo binding','Knot buttons'])
+ eachMesh(root,o=>{
+   if(!panels.has(o.material.name))return
+   const g=o.geometry
+   if(!g.boundingBox)g.computeBoundingBox()
+   const box=g.boundingBox!
+   if(box.max.y<1.026||box.min.x>.368||box.max.x<-.368)return
+   sculpt(o,cloth,false)
+ })
+}
+// Plant the longest stubble on actual face triangles, including at the
+// silhouette. Shorter growth stays in the filtered skin material. All
+// chosen source triangles are rigidly weighted to the head. Their
+// expression offsets transport the roots by barycentric interpolation.
+function bristles(root:T.Object3D,variation:number,pilot:boolean){
+ const model=root.getObjectByName('Face_and_hands')
+ if(!(model instanceof T.SkinnedMesh)||!model.parent)return
+ const source=model.geometry,p=source.getAttribute('position'),n=source.getAttribute('normal')
+ const anchor=source.getAttribute('_rest')||p
+ const joints=source.getAttribute('skinIndex'),weights=source.getAttribute('skinWeight'),ix=source.index
+ const id=model.skeleton.bones.findIndex((b:T.Bone)=>b.name==='head')
+ if(!source.morphTargetsRelative||!ix||id<0)return
+ const dp=source.morphAttributes.position||[],travel:number[][]=dp.map(()=>[])
+ const rand=seed(variation),step=T.MathUtils.smoothstep
+ const {abs,sin,cos,sqrt}=Math
+ const loc:number[]=[],norm:number[]=[],tone:number[]=[],tex:number[]=[],skin:number[]=[],mix:number[]=[],tri:number[]=[]
+ const A=V(),B=V(),C=V(),U=V(),S=V(),T0=V(),N=V(),base=V(),growth=V(),across=V(),tmp=V(),color=new T.Color()
+ const vintage=pilot?.685:.164
+ const rigid=(i:number)=>joints.getX(i)===id&&weights.getX(i)>.99999
+ let count=0
+ for(let e=0;e<ix.count;e+=3){
+   const a=ix.getX(e),y0=anchor.getY(a)
+   if(y0<1.394||y0>1.504||anchor.getZ(a)<.022)continue
+   const b=ix.getX(e+1),c=ix.getX(e+2)
+   if(!rigid(a)||!rigid(b)||!rigid(c))continue
+   A.fromBufferAttribute(p,a);B.fromBufferAttribute(p,b);C.fromBufferAttribute(p,c)
+   const area=.5e6*U.subVectors(B,A).cross(S.subVectors(C,A)).length()
+   if(!Number.isFinite(area)||area>73.)continue
+   const budget=Math.floor((pilot?.99:.445)*area+rand())
+   for(let k=0;k<budget;k++){
+     const r=sqrt(rand()),v=rand(),u0=1-r,u1=(1-v)*r,u2=v*r
+     const pull=(attr:T.BufferAttribute|T.InterleavedBufferAttribute,out:T.Vector3)=>
+       out.fromBufferAttribute(attr,a).multiplyScalar(u0).addScaledVector(T0.fromBufferAttribute(attr,b),u1).addScaledVector(T0.fromBufferAttribute(attr,c),u2)
+     const rest=pull(anchor,U),x=1000*rest.x,X=abs(x),H=1000*rest.y,Z=1000*rest.z
+     if(H<1402||H>1493||Z<28||X>74)continue
+     const jaw=1440+.67*Math.max(0,X-15)+1.99*sin(x*.226+.64)+2.24*cos(X*.42+H*.107)
+     const baseDensity=(1-step(H-jaw,-4,10))*step(Z,28,60)*step(H,1402,1419)
+     const line=1466.-.12*X+1.4*cos(X*.183)
+     const lip=(1-step(abs(H-line),1.9,6.2))*(1-step(X,16,23))*step(Z,122,136)*(.27+.73*step(X,1.2,5.8))
+     const chin=(1-step(abs(H-1437),2,5))*(1-step(X,5,14))*step(Z,111,136)
+     const edge=step(X,49,65)*step(Z,29,51)*(1-step(H,1467,1492))
+     const density=Math.max(.81*baseDensity,.89*edge,lip,chin)*(1.-.22*sin(H*.437+X*.147)*sin(.139*x-.34*H))
+     if(rand()>density||X<27&&H>1441&&H<1459||H>1471&&X<40)continue
+     pull(n,N).normalize()
+     if(N.z<-.52||N.y>.61||N.x*x<-6.)continue
+     pull(p,base)
+     const side=x>0?1:-1
+     growth.set(side*(.21+.62*lip)+.57*(rand()-.5),-1.,.16+.62*(rand()-.5))
+     growth.addScaledVector(N,-growth.dot(N)).normalize()
+     if(growth.lengthSq()<.91)continue
+     across.crossVectors(N,growth).normalize()
+     const slope=rand()*.437+.247
+     growth.addScaledVector(N,slope).normalize()
+     const grey=rand()<.026+.227*vintage
+     const under=1.-step(H+.037*X,1413,1449.)
+     const cheek=step(X,11.,49.)*(1-step(H,1452,1487))
+     const length=(.52+.51*rand()+.72*rand())*(pilot?2.76+3.3*under+1.4*lip+.61*cheek:1.2)*(.43+.683*step(density,.14,.87))
+     const half=(.062+.063*rand())*(pilot?1.14:.905)
+     const brightness=grey?1.04+rand()*1.12:.47+rand()*.69
+     color.set(grey?'#cec8c2':'#2b211d').multiplyScalar(brightness)
+     for(let j=0;j<dp.length;j++){
+       pull(dp[j],tmp)
+       const out=travel[j]
+       for(let m=0;m<4;m++)out.push(tmp.x,tmp.y,tmp.z)
+     }
+     const start=loc.length/3
+     for(let t=0;t<2;t++)for(let side=0;side<2;side++){
+       const width=(side?1:-1)*half*(t?.147:1.)
+       tmp.copy(base).addScaledVector(N,-.000072).addScaledVector(growth,.001*t*length).addScaledVector(across,.001*width)
+       loc.push(tmp.x,tmp.y,tmp.z);norm.push(N.x,N.y,N.z);tone.push(color.r,color.g,color.b);tex.push(side,t)
+       skin.push(id,0,0,0);mix.push(1,0,0,0)
+     }
+     tri.push(start,start+1,start+3,start,start+3,start+2)
+     count++
+   }
+ }
+ if(!count)return
+ const g=new T.BufferGeometry(),float=(v:number[],k=3)=>new T.Float32BufferAttribute(v,k)
+ g.setAttribute('position',float(loc));g.setAttribute('uv',float(tex,2));g.setAttribute('normal',float(norm))
+ g.setAttribute('color',float(tone));g.setAttribute('skinIndex',new T.Uint16BufferAttribute(skin,4));g.setAttribute('skinWeight',float(mix,4));g.setIndex(tri)
+ if(dp.length){
+    g.morphTargetsRelative=true
+    g.morphAttributes.position=travel.map(v=>float(v))
+ }
+ const m=new T.MeshStandardMaterial({vertexColors:true,transparent:true,side:T.DoubleSide,depthWrite:false,roughness:.79,opacity:pilot?.92:.771})
+ m.forceSinglePass=true;m.name='Guard hairs'
+ const mesh=new T.SkinnedMesh(g,m)
+ mesh.bind(model.skeleton,model.bindMatrix);mesh.name='Jaw growth'
+ mesh.morphTargetDictionary=model.morphTargetDictionary
+ mesh.morphTargetInfluences=model.morphTargetInfluences
+ mesh.matrix.copy(model.matrix);mesh.matrix.decompose(mesh.position,mesh.quaternion,mesh.scale)
+ mesh.receiveShadow=true;model.parent.add(mesh)
+ return count
 }
 // Shape this keeper's own combed part after fitting the other patrons.
 // Deform the cap, rooted undercoat, guide ribbons and shadow geometry
@@ -214,6 +358,88 @@ function combKeeper(root:T.Object3D){
  // unrecognised guides exactly as loaded. Expose the count for review.
  root.userData.freeTips=released
 }
+// A narrow bridge and a heavier, windward cheek on the ferryman. Fit in
+// his own head coordinates after the broader changes in tailor.fit. Keep
+// the original chart for pigmentation and follicle placement.
+function ferryPlanes(root:T.Object3D){
+ const {exp,tanh,abs}=Math,step=T.MathUtils.smoothstep
+ const warp=(x:number,y:number,z:number,out:T.Vector3)=>{
+    out.set(x,y,z)
+    if(y<=1.395||y>=1.517||z<=.033||abs(x)>.094)return out
+    const X=x*1000,H=y*1000,Z=z*1000,u=abs(X),s=tanh(X*.147)
+    const bell=(x:number,y:number,w:number,h:number)=>{
+       const a=(u-x)/w,b=(H-y)/h
+       return exp(-a*a-b*b)
+    }
+    const jaw=step(H,1395,1414)*(1.-step(H,1510,1517))*(1.-step(u,76,94))
+    const rim=jaw*step(Z,33,104),front=jaw*step(Z,99,132)
+    const shallow=bell(59,1465,22,22)
+    const pull=bell(46,1444,23,12)
+    const malar=bell(49,1493,19,10)
+    const tendon=bell(48,1474,12,31)
+    const edge=bell(72,1461,12,43)
+    const mouth=bell(23,1443.5,11,9)
+    const chin=bell(1,1416,23,11)
+    const crease=bell(4,1428.9,14,4.3)
+    const lips=bell(8,1443.8,16,6.87)
+    const bridge=bell(0,1493.4,9.2,16.3)
+    const tip=bell(1,1477.6,10.23,6.86)
+    const wing=bell(16,1477.5,5.4,7.1)
+    const arch=bell(11.7,1471.6,4.34,2.013)
+    const ridge=20.3+.349*(1475-H)+1.14*s
+    const fold=bell(ridge,1460,3.5,16.7)
+    const cheek=bell(ridge+7,1462,8.61,19.72)
+    const tearLine=1505.7+.0111*(u-36)*(u-36)+.53*s
+    const pouch=bell(34,tearLine+4.28,15.31,3.64)
+    const trough=bell(34,tearLine,16,2.91)
+    const wingbone=bell(47,1501,15,7.29)
+    const dx=rim*(s*(-3.36*shallow+1.26*pull-1.42*tendon-3.88*edge-.76*malar)
+          -.839*pull+.5*edge+.59*malar)
+       +front*(s*(1.42*chin+1.313*mouth+.61*wing)-.48*bridge-.888*tip+.46*lips)
+    const dy=rim*(-1.654*shallow-1.24*pull+(.765+.89*s)*malar)
+       +front*((-2.068-1.175*s)*mouth-1.49*chin+.222*crease-2.164*tip-.542*wing
+          +.59*arch-.88*cheek+.491*lips*tanh((1443.8-H)*.392))
+    const dz=rim*(-3.14*shallow-1.05*pull+(.969+.347*s)*malar-.678*tendon)
+       +front*(1.01*chin-1.28*crease-1.52*mouth-.71*lips+2.037*bridge+2.281*tip
+          +.838*wing-1.091*arch-.94*fold+1.26*cheek+.82*pouch-.41*trough+.65*wingbone)
+    return out.set(x+dx*.001,y+dy*.001,z+dz*.001)
+ }
+ eachMesh(root,o=>{
+   if(o.material.name.startsWith('Skin'))sculpt(o,warp,true)
+ })
+ // The low, translucent base contributes the shadow below individual
+ // fibres. Change the distal sections only. The roots and both brow
+ // channels follow the same mesh and retain the fitted placement.
+ const brows=seed(661281)
+ eachMesh(root,o=>{
+    if(o.material.name==='Eyebrows')o.material.opacity=.296
+    if(o.name!=='Brow_fibres')return
+    const g=o.geometry,p=g.getAttribute('position'),tex=g.getAttribute('uv')
+    if(!tex||p.count%10!==0)return
+    for(let i=0;i<p.count;i++){
+       if(tex.getY(i)!==1-((i%10)>>1)*.25||tex.getX(i)!==(i&1))return
+    }
+    const color=new Float32Array(p.count*3),tint=new T.Color()
+    for(let i=0;i<p.count;i+=10){
+       const x=p.getX(i),side=x>0?1:-1,a=step(abs(x),.014,.048)
+       const sweep=.65+.51*a+.56*(brows()-.5)
+       const lift=.59+.82*exp(-((abs(x)-.016)**2)/.000109)+.77*(brows()-.5)
+       const fringe=(brows()-.464)*2.41-sweep*a+.42*side
+       const white=brows()<.096
+       tint.set(white?'#b3a9a0':'#261c19').multiplyScalar(.66+.93*brows())
+       for(let k=0;k<10;k++){
+          const j=i+k,t=1-tex.getY(j)
+          p.setXYZ(j,p.getX(j)+.00048*t*t*sweep*side,
+               p.getY(j)+.001*t*(lift+fringe*t),
+               p.getZ(j)+.00126*t*(lift+.6*a))
+          color.set([tint.r,tint.g,tint.b],j*3)
+       }
+    }
+    o.material.color.set(0xffffff);o.material.vertexColors=true;o.material.opacity=.838
+    g.setAttribute('color',new T.BufferAttribute(color,3))
+    g.computeBoundingBox();g.computeBoundingSphere()
+ })
+}
 // Reshape the keeper without changing the exported elbow and finger
 // contacts. Units inside the field are millimetres in the neutral pose.
 function expressionPlanes(root:T.Object3D){
@@ -250,17 +476,21 @@ function expressionPlanes(root:T.Object3D){
     return out.set(x+.001*dx,y+.001*dy,z+.001*dz)
  }
  eachMesh(root,o=>{
-   const body=o.material.name.startsWith('Skin')
-   if(!body)return
+   if(o.material.name.startsWith('Skin'))sculpt(o,warp,true)
+ })
+}
+// Apply one rest-space deformation to the basis, every relative target
+// and the shading frame. Preserve the existing skin weights and UVs.
+function sculpt(o:T.Mesh,warp:(x:number,y:number,z:number,out:T.Vector3)=>T.Vector3,face:boolean){
    const source=o.geometry,geom=source.clone(),p=source.getAttribute('position')
    const q=geom.getAttribute('position'),normal=geom.getAttribute('normal'),tan=geom.getAttribute('tangent')
-   if(!geom.morphTargetsRelative)throw Error('Absolute expression channels')
+   if(geom.morphAttributes.position?.length&&!geom.morphTargetsRelative)throw Error('Absolute expression channels')
    const dp=geom.morphAttributes.position??[],dn=geom.morphAttributes.normal??[]
    const point=V(),value=V(),a=V(),b=V(),c=V(),tp=V(),J=new T.Matrix3(),N=new T.Matrix3()
    const d=.00002
    for(let i=0;i<p.count;i++){
      const x=p.getX(i),y=p.getY(i),z=p.getZ(i)
-     if(y<1.39||y>1.52||z<.024||abs(x)>.1)continue
+     if(face?(y<1.39||y>1.52||z<.024||Math.abs(x)>.1):(y<1.021||Math.abs(x)>.373))continue
      warp(x,y,z,point)
      warp(x+d,y,z,a).sub(point);warp(x,y+d,z,b).sub(point);warp(x,y,z+d,c).sub(point)
      J.set(a.x,b.x,c.x,a.y,b.y,c.y,a.z,b.z,c.z).multiplyScalar(1/d)
@@ -283,9 +513,10 @@ function expressionPlanes(root:T.Object3D){
      q.setXYZ(i,point.x,point.y,point.z)
      normal.setXYZ(i,n1.x,n1.y,n1.z)
    }
-   geom.setAttribute('_rest',p);geom.computeBoundingBox();geom.computeBoundingSphere()
+   if(face)geom.setAttribute('_rest',source.getAttribute('_rest')||p)
+   rememberCut(geom,source)
+   geom.computeBoundingBox();geom.computeBoundingSphere()
    o.geometry=geom
- })
 }
 function skin(root:T.Object3D){
  const done=new Set()
@@ -443,6 +674,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    if(o.material.name==='Shoes'){o.material=o.material.clone();o.material.color.set('#372c22')}
  })
  fit(rower,ctx.config.portraits?.pilot)
+ ferryPlanes(rower)
  const conical=rushHat(hull)
  // Per-side grip calibration in the project. First four values in mm
  // locate palm and thumb. Each digit adds two pad radii and a curl (rad).
@@ -625,6 +857,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
     })
     return verified
  }
+ const pilotHair=bristles(rower,238913,true)
  const pilotBounds=dressBounds(rower)
  let hatClearance=2
  function brim(){
@@ -719,6 +952,8 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  const patrons:ReturnType<typeof patron>[]=(ctx.config.geometry.patrons||[]).map(patron)
  combKeeper(actor)
  expressionPlanes(actor)
+ settleCloth(actor)
+ const keeperHair=bristles(actor,491177,false)
  const bodyBounds=dressBounds(actor)
  // Work on the neutral mesh coordinates. The keeper's cheek and
  // beard follow his exported six expressions as a single surface.
@@ -828,13 +1063,72 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
        }
     }
  })
- function primary(t:number){
+ // Keep a stable wrist transform while easing a lifted elbow down at
+ // the seat. The shoulder and elbow rotate about the line to the wrist.
+ // Restore the uncorrected two joints before each animation sample:
+ // an unchanged mixer track need not be written a second time.
+ const foldArm=['l','r'].map((side,i)=>{
+    const prevElbow=V(),prevHand=V()
+    const hand=actor.getObjectByName('hand_'+side)!,elbow=hand.parent!,shoulder=elbow.parent!
+    if(elbow.name!=='lowerarm_'+side||shoulder.name!=='upperarm_'+side)throw Error('Elbow chain')
+    const spine=actor.getObjectByName('spine_03')!
+    const a=V(),axis=V(),outside=V(),swing=V(),wrist=new T.Quaternion(),turn=new T.Quaternion(),inv=new T.Quaternion()
+    const wristLocal=new T.Quaternion(),original=shoulder.quaternion.clone(),end=hand.quaternion.clone()
+    const sign=i?-1:1,step=T.MathUtils.smoothstep
+    return {
+     restore(){shoulder.quaternion.copy(original);hand.quaternion.copy(end)},
+     adjust(t:number,test?:ArmTest){
+       if(test)test.samples++
+       original.copy(shoulder.quaternion);end.copy(hand.quaternion)
+       const sit=step(t,9.33,10.42)*(1-step(t,23.96,24.87))
+       if(!sit)return
+       outside.setFromMatrixColumn(spine.matrixWorld,0).multiplyScalar(sign)
+       const spread=swing.setFromMatrixPosition(elbow.matrixWorld).sub(a.setFromMatrixPosition(spine.matrixWorld)).dot(outside)
+       const ease=step(spread,.236,.309)
+       const amount=sit*ease*(.191+.009*sign)
+       if(!amount)return
+       if(test){prevHand.setFromMatrixPosition(hand.matrixWorld);prevElbow.setFromMatrixPosition(elbow.matrixWorld)}
+       hand.getWorldQuaternion(wrist)
+       axis.setFromMatrixPosition(hand.matrixWorld).sub(a.setFromMatrixPosition(shoulder.matrixWorld)).normalize()
+       turn.setFromAxisAngle(axis,-sign*amount)
+       shoulder.parent!.getWorldQuaternion(inv)
+       shoulder.quaternion.premultiply(turn.premultiply(wristLocal.copy(inv).invert()).multiply(inv))
+       shoulder.updateWorldMatrix(false,false)
+       elbow.updateWorldMatrix(false,false)
+       hand.quaternion.copy(elbow.getWorldQuaternion(inv).invert().multiply(wrist))
+       hand.updateMatrixWorld(true)
+       if(test){
+          test.adjusted++
+          const displacement=1000*prevElbow.distanceTo(swing.setFromMatrixPosition(elbow.matrixWorld))
+          if(displacement>test.elbowMM){test.elbowMM=displacement;test.elbowAt=t}
+          test.wristMM=Math.max(test.wristMM,1000*prevHand.distanceTo(swing.setFromMatrixPosition(hand.matrixWorld)))
+          const radians=wrist.normalize().angleTo(hand.getWorldQuaternion(inv).normalize())
+          test.wristDegrees=Math.max(test.wristDegrees,T.MathUtils.radToDeg(radians))
+       }
+     }
+    }
+ })
+ // Measure both sides of the live adjustment, including the frames
+ // where animation tracks repeat. The opt-in path uses the same bone
+ // transforms and clip as normal play. Distances are in millimetres.
+ type ArmTest={samples:number,adjusted:number,elbowMM:number,elbowAt:number,wristMM:number,wristDegrees:number}
+ function checkArms(){
+    const restore=tNow,hz=60,count=Math.ceil(motion.seconds*hz)
+    const sides:ArmTest[]=foldArm.map(()=>({samples:0,adjusted:0,elbowMM:0,elbowAt:0,wristMM:0,wristDegrees:0}))
+    try{
+       for(let f=0;f<=count;f++)primary(Math.min(f/hz,motion.seconds),sides)
+    }finally{primary(restore)}
+    return {hz,poses:count+1,seconds:motion.seconds,sides,growth:{keeper:keeperHair,pilot:pilotHair}}
+ }
+ function primary(t:number,tests?:ArmTest[]){
    const s=t%motion.seconds;tNow=s
    segment=s<1.6?'lift':s<6.5?'walk':s<8.18?'place':s<9.52?'turn':s<11.1?'sit':s<23.3?'seated':s<25?'rise':'return'
    const index=Math.floor(s*motion.fps),k=s*motion.fps-index
    const [pa,ra,held]=motion.lantern[index],[pb,rb]=motion.lantern[index+1]
    fitSole.forEach(x=>x.restore())
+   for(const arm of foldArm)arm.restore()
    act.move(s);actor.updateMatrixWorld(true)
+   for(let i=0;i<foldArm.length;i++)foldArm[i].adjust(s,tests?.[i])
    // Use the pad, not the last joint, for the narrow contact shadow.
    // Blender's exported longitudinal bone direction is local +Y.
    const padOffset=[0,.0122,.0129,.0132,.0129,.0097]
@@ -1110,7 +1404,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
        sample(tea?cup:rod,t,d*1000,held)
      }
    }finally{primary(restore)}
-   return {hz:60,units:'mm',method:'vertex clearance to cylinder and closed cup profile, no triangle intersection claim',vertices:indices.map(v=>v.length),rod,cup,gaze:eyeContact(),soles:soles(),lap:fingerRest(body,restTimes)}
+   return {hz:60,units:'mm',method:'vertex clearance to cylinder and closed cup profile, no triangle intersection claim',vertices:indices.map(v=>v.length),rod,cup,gaze:eyeContact(),soles:soles(),lap:fingerRest(body,restTimes),sleeves:checkArms()}
  }
  // The pilot's seated pose comes from a fixed clip sample. The eyes,
  // lids, lashes and brow guard hairs have their own passage clock.
