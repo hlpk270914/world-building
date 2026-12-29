@@ -9,6 +9,7 @@ export function verifyConfig(p){
  assert(Number.isSafeInteger(p.seed)&&p.seed>=0&&p.seed<=0xffffffff,'uint32 seed')
  assert(p.output.width>=320&&p.output.width<=7680&&p.output.width%2===0&&p.output.height>=180&&p.output.height<=4320&&p.output.height%2===0)
  assert(Number.isInteger(p.output.fps)&&p.output.fps>0&&p.output.fps<=120&&p.output.seconds>0&&Number.isInteger(p.output.seconds*p.output.fps))
+ assert(p.output.fullFont===undefined||typeof p.output.fullFont==='boolean','fullFont must be boolean')
  assert(p.clock.multiplier>=0&&p.clock.secondsPerDay>0&&p.clock.hz>=30)
  assert(p.cameras.hero&&p.tour.length>=2&&p.tour[0][1]===0&&p.tour.at(-1)[1]===1)
  const check=c=>assert(c?.length===3&&c[0].length===3&&c[1].length===3&&c.flat().every(Number.isFinite)&&c[2]>5&&c[2]<125,'invalid camera')
@@ -19,6 +20,19 @@ export function verifyConfig(p){
    assert(when(time)&&Array.isArray(closed)&&phases&&typeof phases==='object'&&!Array.isArray(phases),'review defaults')
    assert([...closed,...Object.keys(phases)].every(k=>Object.hasOwn(p.cameras,k)),'review refers to missing camera')
    assert(Object.values(phases).every(when),'invalid review time')
+   const probes=p.reviewDefaults.windPairs??[]
+   assert(Array.isArray(probes)&&probes.length<=32,'review wind pairs')
+   const ids=new Set()
+   for(const test of probes){
+      const {id,camera,time,hour,roi,min,max}=test
+      assert(typeof id==='string'&&/^[a-z][a-z0-9-]{0,40}$/.test(id)&&!ids.has(id),'invalid or duplicate wind check')
+      ids.add(id);check(camera)
+      assert(when(hour)&&hour<24&&when(time),'invalid wind time')
+      assert(Array.isArray(roi)&&roi.length===4&&roi.every(Number.isInteger),'wind ROI pixels')
+      const [x,y,w,h]=roi
+      assert(x>=0&&y>=0&&w>0&&h>0&&x+w<=1920&&y+h<=1080,'wind ROI beyond reference canvas')
+      assert(when(min)&&when(max)&&max<=1&&max>=min,'invalid wind tolerance interval')
+   }
  }
  for(const [i,[shot,t]] of p.tour.entries()){check(typeof shot==='string'?p.cameras[shot]:shot);if(i)assert(t>p.tour[i-1][1])}
  assert(p.quality==='high'||p.quality==='performance')

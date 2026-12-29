@@ -100,7 +100,7 @@ export function contact(ctx:Context){
 }
 export const ambientCode=`
  uniform sampler2D wbFootings;
- float bearing(vec3 p,vec3 N){
+ float innerBearing(vec3 p,vec3 N){
     if(N.y<.057||p.y<.927||p.y>3.006||abs(p.x)>7.41||p.z>1.839)return 1.;
     vec2 at=vec2(0.);
     float dy=10.;
@@ -128,6 +128,27 @@ export const ambientCode=`
     vec2 a=textureLod(wbFootings,at/2048.,0.).rg;
     return mix(1.,raised?a.g:a.r,(1.-smoothstep(.0026,.0157,dy))*smoothstep(.07,.56,N.y));
  }
+ float bearing(vec3 p,vec3 N){
+    float value=1.;
+    // Leaf contact lives in the spare green channel. The table encodes
+    // only occupied 160 mm cells. One texel around each tile is a gutter.
+    if(p.y<.858&&p.y>.135&&p.z>1.75&&p.z<3.292&&N.y>.28&&abs(p.x)<7.03){
+       float row=floor((.8-p.y)/.16+.5);
+       float face=p.y-(.8-.16*row);
+       vec2 cell=vec2(p.x+7.04,p.z-1.75-.34*row)/.16;
+       if(abs(face)<.004&&cell.y>=.0&&cell.y<1.&&row>=.0&&row<5.){
+          int spot=int(floor(texelFetch(wbFootings,ivec2(int(cell.x),1430+int(row)),0).g*255.+.5));
+          if(spot<176){
+             vec2 at=vec2(float(spot%16),float(spot/16))*128.+vec2(1.)+fract(cell)*126.;
+             float oc=textureLod(wbFootings,at/2048.,0.).g;
+             value=mix(1.,oc,(1.-smoothstep(.0005,.004,abs(face)))*smoothstep(.28,.81,N.y));
+          }
+       }
+    }else if(p.y>=.927){
+       value=innerBearing(p,N);
+    }
+    return value;
+ }
  uniform sampler2D wbOcclusion;
  uniform vec2 wbSize,wbTexel;
  float localVisibility(float z){
@@ -149,6 +170,85 @@ export const ambientCode=`
 // estimate with metre-scale contact lobes measured on the actual static solids.
 // A single RG8 atlas shared by main and reflection views costs 8 MiB, generated
 // after loading, before batching. No light, shadow image or colour in albedo.
+// Integrate the solid angle of the underside over a horizontal receiver.
+// Work in grid units. The projected area of one sample is one texel.
+// Nearest height wins within an outline, so a thin solid is counted once.
+function leafShadows(world:T.Object3D,data:Uint8Array){
+ const tables=new Map<number,Float32Array>(),scale=126/.16
+ let specimens=0,covered=0
+ eachMesh(world,o=>{
+   if(!/^Drift(?:\.\d+)?$/.test(o.userData.worldID||o.name))return
+   const g=o.geometry,pos=g.getAttribute('position')
+   if(!pos)return
+   const points=Array.from({length:pos.count},(_,i)=>new T.Vector3().fromBufferAttribute(pos,i).applyMatrix4(o.matrixWorld))
+   const bounds=new T.Box3().setFromPoints(points)
+   const row=Math.round((.8-bounds.min.y)/.16),h=.8-.16*row
+   if(row<0||row>4||Math.abs(bounds.min.y-h)>.0012)return
+   const z=1.75+.34*row
+   for(const p of points){
+      p.x=(p.x+7.04)*scale
+      p.y=(p.y-h)*scale
+      p.z=(p.z-z)*scale
+   }
+   const x0=Math.floor((bounds.min.x+7.04)*scale)
+   const w=Math.ceil((bounds.max.x+7.04)*scale)-x0+1
+   if(w<2||w>128)return
+   const bottom=new Float32Array(126*w);bottom.fill(1e4)
+   const pick=(i:number)=>points[g.index?g.index.getX(i):i]
+   for(let k=0;k<(g.index?.count??pos.count);k+=3){
+      const a=pick(k),b=pick(k+1),c=pick(k+2)
+      const x1=b.x-a.x,x2=c.x-a.x,y1=b.z-a.z,y2=c.z-a.z
+      const det=x1*y2-x2*y1
+      if(Math.abs(det)<1e-8)continue
+      const left=Math.floor(Math.min(a.x,b.x,c.x)),right=Math.ceil(Math.max(a.x,b.x,c.x))
+      const top=Math.max(0,Math.floor(Math.min(a.z,b.z,c.z))),end=Math.min(126,Math.ceil(Math.max(a.z,b.z,c.z)))
+      for(let y=top;y<end;y++)for(let x=left;x<right;x++){
+        const dx=x+.5-a.x,dy=y+.5-a.z
+        const u=(y2*dx-x2*dy)/det,v=(-y1*dx+x1*dy)/det
+        if(u<0||v<0||u+v>1)continue
+        const i=x-x0+w*y
+        bottom[i]=Math.min(bottom[i],a.y+(b.y-a.y)*u+(c.y-a.y)*v)
+      }
+   }
+   specimens++
+   for(let i=0;i<bottom.length;i++){
+     if(bottom[i]>15)continue
+     covered++
+     const altitude=Math.max(1.47,bottom[i]+.773),q=altitude*altitude
+     const x=i%w+x0,y=Math.floor(i/w)
+     const r=Math.ceil(Math.min(19,5.*altitude))
+     const base=row*88
+     for(let col=Math.max(0,Math.floor((x-r-1)/126));col<=Math.min(87,Math.floor((x+r+1)/126));col++){
+       const key=base+col
+       let field=tables.get(key)
+       if(!field){field=new Float32Array(128*128);tables.set(key,field)}
+       const cx=x-126*col+1,cy=y+1
+       const start=Math.max(0,cx-r),stop=Math.min(127,cx+r)
+       for(let v=Math.max(0,cy-r);v<=Math.min(127,cy+r);v++){
+          const d2=(v-cy)**2+q
+          for(let u=start;u<=stop;u++){
+             const range=d2+(u-cx)**2
+             field[v*128+u]+=q/(Math.PI*range*range)
+          }
+       }
+     }
+   }
+ })
+ if(tables.size>176)throw Error('Leaf coverage exceeds the landing atlas')
+ let spot=0,active=0
+ for(const [key,tile] of tables){
+    const x=128*(spot%16),y=128*Math.floor(spot/16)
+    data[2*(key%88+2048*(1430+Math.floor(key/88)))+1]=spot
+    for(let i=0;i<tile.length;i++){
+       const amount=Math.min(1.,tile[i])
+       if(amount>.1)active++
+       data[2*(x+i%128+2048*(y+Math.floor(i/128)))+1]=Math.round(255*(1.-.856*amount))
+    }
+    spot++
+ }
+ return {specimens,tiles:spot,covered,active,pixelsPerMetre:scale}
+}
+
 export function footings(ctx:Context){
  const {world}=ctx
  world.updateWorldMatrix(true,true)
@@ -197,7 +297,9 @@ export function footings(ctx:Context){
      imprints++
    }
  })
+ const litter=leafShadows(world,data)
  const atlas=new T.DataTexture(data,side,side,T.RGFormat)
+ atlas.userData.litter=litter
  atlas.minFilter=atlas.magFilter=T.LinearFilter;atlas.needsUpdate=true
  atlas.name='Static footings';ctx.textures.occlusion=atlas
  return imprints

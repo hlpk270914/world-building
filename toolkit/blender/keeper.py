@@ -155,6 +155,7 @@ for ob in [body,*fits]:armature_obj(ob)
 
 # Lift and sweep the fringe along the frontal dome. Add tapered flyaways and
 # small locks across the silhouette with their roots tucked into the surface.
+nape_slots=[]
 def groom(hair):
     from mathutils.bvhtree import BVHTree
     rand=random.Random(232)
@@ -272,7 +273,7 @@ def groom(hair):
     # larger overlapping tufts. Split each lock toward the tip, matching
     # its direction to the parting. Trace the root onto the actual forehead.
     def line(x):
-        return 1.5677+.0033*sin(41*x+.391)**2+.00117*sin(149*x-.468)-.016*smooth((abs(x)-.044)/.017)+.00074*sin(221.*x)+.0017*sin(78.*x-.51)
+        return 1.5677+.0033*sin(41*x+.391)**2+.00103*sin(149*x-.468)-.016*smooth((abs(x)-.044)/.017)+.00053*sin(221.*x)+.00147*sin(78.*x-.51)+.0028*math.exp(-((x+.032)/.0087)**2)
     def scalp(x,z):
         return skull.ray_cast(V((x,-.22,z)),V((0.,1.,0.)),.18)[0]
     # Fit a combed forelock across the hair card boundary. Evaluate the
@@ -282,12 +283,16 @@ def groom(hair):
         t=u*u*(3.-2.*u)
         temple=smooth((abs(x)-.032)/.03)
         end=min(1.618-.026*temple,z0+.048-.009*temple+skew)
-        a=x+slide*(.29*u+.71*t*t)
+        # Each group bends toward its neighbour, curls, and begins
+        # to fan out near the crest. The part stays open at the temple.
+        tuck=sin(pi*u)*(.00391*sin(213*x+.219)+.00246*sin(398*x-.97))
+        a=x+slide*(.372*u+.628*t*t)+tuck*(.41+.59*sin(pi*u))
         z=z0+(end-z0)*u
         # A soft roll over each temple, with a lower left parting.
         centre=.1416+.0033*sin(x*66-.413)+.00184*cos(163*x)
         flank=.046*(abs(a)/.062)**3.32
-        front=centre-flank+.00487*sin(pi*u)-.011*smooth((u-.63)/.37)
+        front=centre-flank+.00397*sin(pi*u)-.011*smooth((u-.63)/.37)
+        front+=sin(pi*u)*(.00247*sin(214.*x+.163)+.00186*sin(142.*x+.713))
         root=scalp(x,z0)
         if root is None:root=V((x,-front,z0))
         q=tree.ray_cast(V((a,-.212,z)),V((0.,1.,0.)),.189)[0]
@@ -348,7 +353,7 @@ def groom(hair):
     # centre, and the direction changes as the hairs roll into the temple.
     for group in range(167):
         xx=.1214*((group+rand.random())/167.-.5)
-        birth=rand.uniform(-.0018,.0044)+.00081*sin(xx*278.)+.0006*cos(172*xx-.338)
+        birth=rand.uniform(-.0027,.00461)+.00127*sin(xx*278.)+.00132*cos(172*xx-.338)
         lean=-1 if xx<-.031+.0037*sin(149.*xx) else 1
         part_weight=.411+.589*smooth(abs(xx+.0301)/.0095)
         slope=(.011+.011*cos(xx*49.)+rand.uniform(-.002,.005))*lean*part_weight
@@ -362,7 +367,7 @@ def groom(hair):
             if base is None or base.y>-.069:continue
             success+=1
             slide=slope+rand.uniform(-.0021,.0029)
-            width=rand.uniform(.000062,.000176) if j>1 else rand.uniform(.00013,.00026)
+            width=rand.uniform(.000046,.000132) if j>1 else rand.uniform(.000083,.000191)
             tone=rand.choices([0,1,2],weights=[65,35,.62])[0]
             left=V((1.,1.14*x/.06,-.198*lean)).normalized()
             lift=loft+rand.uniform(-.0005,.00047)
@@ -370,13 +375,91 @@ def groom(hair):
             ofs=len(verts)
             for i,p in enumerate(comb(x,z,10,slide,lift,reach)):
                 t=i/9.
-                p.x+=.00047*sin(257.*x+4.21*t)*sin(pi*t)
+                p.x+=(.00082*sin(257.*x+4.21*t)+.00079*sin(group*.76+j*3.19))*sin(pi*t)
+                # Divide the first 9 mm into unequal tufts. Keep their roots on
+                # the skin, break the uniform straight lines at grazing angles.
+                rootArc=sin(pi*min(1.,t*2.53))**2
+                p.x+=(.00196*sin(group*.371+.721*j)+.00084*cos(.617*j-221.*x))*rootArc
+                p.z-=rootArc*(.00123+.00062*sin(.81*group+.314)+.0004*cos(j*4.9))
                 d=width*(.117+.883*sin(pi*t)**.61)
                 verts.extend([p+left*d,p-left*d])
                 if i:
                     h=ofs+2*i
                     faces.append((h-2,h-1,h+1,h));idx.append(tone)
     assert success>1100
+    # Fine, irregular re-growth along the hairline. These shorter strands
+    # rise directly from the forehead into the rooted end of the main tufts.
+    short=random.Random(17381)
+    for i in range(152):
+        a=short.uniform(-.0577,.0576)
+        bend=(1. if a>-.027 else -1.)*short.uniform(-.0013,.00417)+.00137*sin(a*167.)
+        depth=short.uniform(.00046,.00173)
+        h=line(a)+short.uniform(-.0066,-.0006)
+        for j in range(short.randint(2,4)):
+            x=a+short.uniform(-.0016,.0019)
+            z0=h+short.uniform(-.00149,.00242)
+            high=short.uniform(.00683,.014)
+            bow=bend+short.uniform(-.00161,.00161)
+            half=short.uniform(.000039,.000091)
+            tone=short.choices([0,1],weights=[72,28])[0]
+            path=[]
+            for k in range(7):
+                u=k/6.
+                xx=x+bow*(.43*u+.57*sin(2.808*u))+.00101*sin(4.08*u)*u
+                zz=z0+high*u
+                pos=scalp(xx,zz)
+                if pos is None:break
+                inward=.00042+.00036*smooth((u-.81)/.19)
+                pos.y+=inward-depth*sin(pi*u)**.672-.00059*smooth(u/.4)
+                cross=V((1.,.815*xx/.06,-bow/high)).normalized()
+                d=half*(.15+.85*sin(pi*u)**.6)
+                path.extend([pos-cross*d,pos+cross*d])
+            if len(path)!=14:continue
+            start=len(verts)
+            verts.extend(path)
+            for k in range(1,7):
+                ii=start+k*2
+                faces.append((ii-2,ii-1,ii+1,ii));idx.append(tone)
+    # Fine locks breaking over the heavier fringe. Grow each strand
+    # from a measured point on the brow, a short distance clear of the
+    # face. Keep the tips tapered and the arc off the eyebrows.
+    wave=random.Random(732507)
+    for j in range(89):
+        base_x=wave.uniform(-.0558,.0556)
+        direction=-1. if base_x<-.028 else 1.
+        turn=wave.uniform(.0047,.0166)*direction
+        height=wave.uniform(.0038,.0084)+.00156*smooth((base_x+.031)/.024)
+        if j%7==0:height+=.0021
+        for strand in range(wave.randint(2,5)):
+            x=base_x+wave.uniform(-.0017,.0015)
+            z0=line(x)+wave.uniform(.0013,.0045)
+            curl=turn+wave.uniform(-.0024,.0022)
+            h=height*wave.uniform(.69,1.31)
+            rise=wave.uniform(.0011,.0028)
+            width=wave.uniform(.000034,.000079)
+            tone=wave.choices([0,1],weights=[7,3])[0]
+            path=[]
+            for i in range(9):
+                t=i/8.
+                q=t*t
+                flex=.00291*sin(114.*base_x+1.183*j)+.000373*cos(1.1*strand+j*.589)
+                xx=x+curl*(.386*q+.614*t)+flex*sin(t*pi)
+                zz=z0+.00147*sin(t*pi)-h*(.63*t+.37*q)
+                pos=scalp(xx,zz)
+                if pos is None:break
+                pos.y-=rise*sin(t*pi)**.75+.00041*sin(t*2.8)+.00028*t-.00027*(1.-t)**4
+                tangent=V((curl*(.614+.772*t)+pi*flex*cos(pi*t),0.,.00147*pi*cos(t*pi)-h*(.63+.74*t)))
+                normal=V((pos.x,-.061,.031))
+                across=tangent.cross(normal).normalized()
+                if across.length<.9:break
+                across*=width*(.017+.983*(1.-t**1.421))
+                path.extend((pos-across,pos+across))
+            if len(path)!=18:continue
+            start=len(verts)
+            verts.extend(path)
+            for i in range(1,9):
+                u=start+2*i
+                faces.append((u-2,u-1,u+1,u));idx.append(tone)
     # Trace fine descending tufts directly on the temple, clear of the ear.
     for side in (-1,1):
         for j in range(268):
@@ -447,39 +530,38 @@ def groom(hair):
                 if k:
                     h=ofs+2*k
                     faces.append((h-2,h-1,h+1,h));idx.append(1 if j%3==0 else 0)
-    # The short hairs at the bottom emerge at the actual neckline. Locate
-    # the cut by casting *into* the cap. Ease the root in along the neck.
-    def neck(surface,x,z):
-        return surface.ray_cast(V((x,.092,z)),V((0.,-1.,0.)),.123)[0]
-    for j in range(321):
-        x=rand.uniform(-.047,.047)
-        lo,hi=1.425,1.48
-        for _ in range(9):
-            z=(lo+hi)*.5
-            if neck(tree,x,z) is None:lo=z
-            else:hi=z
-        z=hi+rand.uniform(-.0054,.0034)+.0017*sin(x*291.)
-        swing=rand.uniform(-.0057,.0021)-x*.053
-        length=rand.uniform(.013,.028)
-        w=V((1.,-.87*x/.053,-.086)).normalized()*rand.uniform(.000049,.00014)
-        reach=rand.uniform(.00143,.00229)
+    # A short backing of fine hair and individual wisps share the original
+    # combed mesh. Reproject them after the last pass on the skull.
+    nx2,ny2=86,9
+    root=len(verts)
+    for j in range(ny2):
+        for i in range(nx2):
+            k=len(verts);u=i/(nx2-1.);t=j/(ny2-1.)
+            density_at[k]=.198*t*min(1.,20.*min(u,1.-u))
+            x=.096*(u-.5)
+            nape_slots.append((k,x,t,0.,0.,0.,0.))
+            verts.append(V((x,0.,1.446+t*.024)))
+            if i and j:
+                faces.append((k-nx2-1,k-1,k,k-nx2));idx.append(3)
+    for j in range(425):
+        x=rand.uniform(-.0485,.0485)
+        swing=rand.uniform(-.0027,.0024)-x*.039
+        length=rand.uniform(.0136,.0256)
+        half=rand.uniform(.000039,.000108)
+        band=rand.uniform(-.0045,.00415)
+        bend=rand.uniform(-.00119,.001216)
+        turn=rand.uniform(.00079,.00198)
         ofs=len(verts)
-        strand=[]
         for k in range(7):
             u=k/6.
-            xx=x+swing*u+.00082*sin(pi*u)
-            p=neck(skull,xx,z+u*length)
-            if not p:break
-            q=neck(tree,xx,z+u*length)
-            if q:p.y+=(q.y-p.y)*smooth(1.75*u)
-            p.y+=reach*sin(pi*u)-.00023-.00043*u
-            width=w*(.131+.869*sin(pi*u))
-            strand.extend([p+width,p-width])
-        if len(strand)!=14:continue
-        verts.extend(strand)
-        for k in range(1,7):
-            h=ofs+2*k
-            faces.append((h-2,h-1,h+1,h));idx.append(1 if j%3==0 else 0)
+            xx=x+swing*u+bend*sin(pi*u)
+            width=half*(.074+.926*sin(pi*u)**.66)
+            for side in (-1.,1.):
+                nape_slots.append((len(verts),xx+width*side,u,length,band,turn,bend))
+                verts.append(V((xx+width*side,0.,1.445+band+u*length)))
+            if k:
+                h=ofs+2*k
+                faces.append((h-2,h-1,h+1,h));idx.append(1 if j%3==0 else 0)
     # Draw a handful of escaping hairs across the outer shell. The tuft
     # centre is picked by surface area and the comb direction lies in its
     # tangent plane. A two-sided ribbon traces an arc, touching the shell at
@@ -534,7 +616,7 @@ def groom(hair):
                     faces.append((h-2,h-1,h+1,h));idx.append(tone)
     mesh=bpy.data.meshes.new('Combed hair')
     mesh.from_pydata(verts,[],faces);mesh.update()
-    assert len(density_at)==nx*ny+12*19*2
+    assert len(density_at)==nx*ny+12*19*2+nx2*ny2
     bud=mesh.attributes.new('_bud','FLOAT','POINT')
     bud.data.foreach_set('value',[density_at.get(k,1.) for k in range(len(verts))])
     ob=bpy.data.objects.new('Combed hair',mesh);scene.collection.objects.link(ob)
@@ -561,10 +643,10 @@ def expression(key,name):
         put(40.,0.)
         return
     curve={
-        'mouth-corner-puller':[(0,.02),(6,.064),(9,.13),(12,.054),(14,.076),(17,.039),(17.946,.146),(18.48,.27),(18.98,.288),(19.47,.239),(20.29,.318),(20.7,.241),(23.1,.127),(26,.047),(30,.008),(35,.072),(39,.02),(40,.02)],
+        'mouth-corner-puller':[(0,.02),(3.66,.046),(5.15,.14),(6.48,.083),(7.41,.089),(8.44,.164),(9.18,.072),(11.68,.062),(13.22,.143),(14,.092),(17,.039),(17.866,.118),(18.27,.276),(18.56,.419),(18.936,.461),(19.288,.408),(19.55,.396),(20.24,.442),(20.77,.333),(21.54,.273),(23.1,.127),(26,.047),(30,.008),(35,.072),(39,.02),(40,.02)],
         'mouth-compression':[(0,.063),(4,.02),(6.5,.22),(7.3,.21),(8.9,.05),(10.8,.094),(12.8,.229),(15.1,.178),(17,.024),(21,.014),(24,.092),(26,.205),(28.5,.091),(36,.151),(38,.054),(40,.063)],
-        'eyebrows-left-inner-up':[(0,.018),(1.71,.124),(5,.011),(9,.051),(12.5,.02),(14.1,.075),(16.1,.023),(17.8,.203),(18.95,.116),(20.1,.171),(22.25,.114),(25,.015),(27.2,.117),(32.9,.022),(35,.064),(39.6,.018),(40,.018)],
-        'eyebrows-right-inner-up':[(0,.02),(1.75,.106),(5,.012),(9,.048),(12.5,.013),(14.3,.09),(16.3,.031),(17.83,.096),(18.97,.15),(20.32,.061),(22.5,.081),(25,.031),(27.1,.094),(32.9,.018),(35,.066),(39.6,.02),(40,.02)]
+        'eyebrows-left-inner-up':[(0,.018),(1.71,.124),(5,.011),(9,.051),(12.5,.02),(14.1,.116),(16.1,.023),(17.91,.27),(18.54,.112),(18.95,.096),(20.1,.194),(22.25,.114),(25,.015),(27.2,.117),(32.9,.022),(35,.064),(39.6,.018),(40,.018)],
+        'eyebrows-right-inner-up':[(0,.02),(1.75,.106),(5,.012),(9,.048),(12.5,.013),(14.3,.106),(16.3,.031),(17.724,.108),(18.627,.215),(18.97,.153),(20.32,.067),(22.5,.081),(25,.031),(27.1,.094),(32.9,.018),(35,.066),(39.6,.02),(40,.02)]
     }
     for t,v in curve[name]:put(t,v)
 def brow_motion(ob,surface=False):
@@ -705,10 +787,361 @@ def portrait_detail():
         rail=arc((depth-111.)/16.)
         v.co.y-=.001*fwd*rail
         # Avoid a perfectly straight mouth line. Retain the commissure.
-        v.co.z+=.000871*bell(18.2,1457.,5.2,6.47)*rail*(1. if x<0 else -.68)
+        v.co.z+=.00131*bell(18.2,1457.,5.2,6.47)*rail*(1. if x<0 else -.41)
+        # Break the lower lip plane, with a very shallow cupid's bow.
+        v.co.z+=rail*(.00069*bell(6.94,1458.,4.93,4.29)-.0007*bell(0.,1457.,2.19,3.91))
+        v.co.z+=rail*(.00052*bell(15.44,1451.,7.62,3.74)-.00046*bell(1.1,1450.,10.57,4.36))
+        v.co.y-=rail*(.00079*bell(7.07,1445.4,5.34,3.01)-.00041*bell(0.,1445.,2.57,3.37))
         v.co.y+=.00057*bell(21.2,1456.1,4.2,5.78)*rail
     body.data.update()
 portrait_detail()
+
+# Final form in the editable asset. Fit the outer and under layers from
+# the same field, including each flyaway. The pole-to-scalp test in
+# bake_actor is repeated on the evaluated and triangulated mesh.
+def rest_finish():
+    def ss(x,lo,hi):return arc((x-lo)/(hi-lo))
+    def bell(q):return math.exp(-q*q)
+    for name in ['Hair','Combed hair']:
+        hair=scene.objects[name]
+        for vert in hair.data.vertices:
+            point=vert.co
+            x,y,z=1000*point.x,1000*point.z,-1000*point.y
+            u=abs(x)
+            front=ss(z,67,124)
+            upper=ss(y,1544,1609)
+            side=ss(u,43,81)*ss(y,1514,1560)
+            band=bell((y-1571)/39)
+            sweep=x+28+(144-z)*.176-(y-1561)*.394
+            gap=bell(sweep/9.4)
+            flow=x-.408*(y-1556)+.38*(z-145)+4.31*sin((y-1551)*.048)
+            whorls=.926*sin(.234*flow)+.436*sin(.297*flow+.812)+.227*sin(.482*flow-.81)
+            crown=ss(y,1571,1626)
+            curl=2.31*sin(.106*sweep+.218)+.724*cos(.227*sweep+.52)
+            brim=ss(z,115,149)*bell((y-1591)/26)
+            points=.98*sin(.184*z+.15*y)+.42*sin(.31*z-.058*y)+.47*cos(.117*z+.172*y)
+            right=ss(x,-36,48)
+            ear=side*band*ss(u,67,83)*(1.-ss(z,79,115))
+            nap=(1-ss(y,1441,1497))*(1-ss(z,-16,33))
+            forelock=3.63*bell((x-28-.264*(y-1568))/20)*bell((y-1576)/20)*front
+            dx=(1 if x>0 else -1)*ear*(-6.02-.478*right+.82*points)
+            dx+=crown*(1.97+1.05*sin(.121*z+.61)+.697*sin(sweep*.14))*ss(z,-5,46)
+            dy=crown*(2.36+1.75*right+1.24*curl+points*.62-3.26*gap)+front*upper*(whorls-1.43)-forelock
+            # The brushed side has more volume. Follow its lateral lay.
+            drift=bell((x-12.-.157*(y-1593.))/36)*ss(y,1563,1612)*ss(z,2.,114)
+            dx+=5.31*drift-1.678*crown*gap*front
+            dy+=drift*(2.96+1.714*sin(.187*flow))
+            dy+=.918*ear*points+.71*nap*(3.27*cos(.189*x)+5.13)
+            dz=brim*(-5.47+1.31*whorls+curl*.603-2.64*gap)+.566*ear*points+.49*forelock
+            dz+=nap*(1.3*sin(.21*x)+3.78)
+            point+=V((dx,-dz,dy))*.001
+        hair.data.update()
+    # Do not displace the actual eyelid margins, the point of grip,
+    # or the neckline. The expression deltas follow the new neutral face.
+    for vert in body.data.vertices:
+        pt=vert.co
+        if pt.z<1.376 or pt.z>1.542 or abs(pt.x)>.097:continue
+        x,y,z=1000*pt.x,1000*pt.z,-1000*pt.y
+        u=abs(x);s=1 if x>0 else -1
+        def bump(x0,y0,w,h):return bell((u-x0)/w)*bell((y-y0)/h)
+        front=ss(z,78,127)
+        roll=(1-ss(y,1509.5,1515.6))*ss(y,1415,1438)
+        far=roll*ss(z,64,118)
+        groove=u-18.3-.591*(1476-y)+.0061*(1476-y)**2-.611*s
+        nlf=ss(y,1447,1462)*(1-ss(y,1474,1481))
+        alae=bump(15.6,1477,3.9,5.88)
+        eye=(1-ss(y,1511,1515.7))*front
+        sulcus=1510.7+.014*(u-26.5)**2-.064*(u-24.)
+        dz=eye*bell((u-30.5)/13.)*(.56*bell((y-sulcus-2.27)/1.86)-.476*bell((y-sulcus)/1.98))
+        dz+=far*((1.817-.45*s)*bump(39.8,1490.6,15.,14.7)-1.114*bump(48.1,1465.,11.83,21.))
+        dz+=far*(.481*alae-.586*bump(19,1478.8,3.39,5.1)+.947*bump(4.8,1490.1,7.,21.4))
+        dz+=far*nlf*(1.01*bell((groove-4.527)/6.2)-.621*bell(groove/2.52))
+        dz+=front*(-.891*bump(4,1439.3,11.47,2.6)+2.24*bump(4,1429.2,17,9.15))
+        dz+=front*(.891*bump(12,1444.6,6.54,3.03)-.693*bump(24,1451.2,2.07,7.13))
+        jaw=ss(z,66,94)*ss(y,1409,1429)*(1-ss(y,1453,1479))*ss(u,10,43)
+        dx=s*(far*.892*bump(48,1494.6,18.3,11.52)+jaw*(1.88-.342*s))
+        dy=front*(.825*s*bump(20.,1451.,6.76,7.88)-.669*bump(8.,1447.,11.,4.5))
+        dy-=ss(y,1402,1414)*(1-ss(y,1419,1431))*front*1.618
+        helix=ss(u,67,78)*(1-ss(z,60,85))*ss(y,1459,1475)*(1-ss(y,1527,1541))
+        lobe=helix*(1-ss(y,1473,1488))
+        ridge=helix*ss(y,1512,1530)
+        dx+=s*(.953*helix-2.346*lobe-.723*ridge)
+        dy+=helix*(.91*s-.82+.774*sin(.25*z+.018*y))-2.412*lobe+1.461*ridge
+        dz+=.72*lobe-1.633*ridge+helix*.717
+        # A short middle tubercle, two shallower upper pads and a less
+        # uniform lower lip. Follow the paired inner edges in section
+        # rather than sculpting a round dent at the corners of the mouth.
+        seam=1449.02+.0094*u*u+.28*math.sin(.222*x)
+        pad=front*bell((y-seam)/6.9)
+        dy+=pad*(-.351*bell(u/4.06)+.261*bell((u-6.91)/4.68))
+        dy+=pad*(-1.362*bell((u-19.86)/7.26)+.528*bell((u-10.73)/4.48)*s)
+        corner=bump(22.4,1451.6,4.71,7.32)
+        dx+=s*front*(.679*corner+.317*bump(14.3,1446.8,6.,4.28))
+        dz+=front*(1.035*bump(.4,1449.5,3.58,3.14)-1.224*bump(11.04,1456.,10.42,4.12)
+            +1.179*bump(4.16,1444.2,8.86,3.54)-.488*bump(21.7,1452.1,3.18,3.9))
+        # Keep a continuous transition from lip into cheek and provide a
+        # padded lower plane and the soft fold under the corner.
+        dy+=front*(.586*bump(11.3,1442.,8.68,5.72)-.871*bump(9.23,1459.1,7.41,3.97))
+        dz+=front*(.648*bump(27.1,1446.,4.1,7.94)-.422*bump(25.2,1442.6,2.7,6.1))
+        # Put the jaw angle further back. Keep the masseter full under the
+        # ear while pulling in the lower cheek and the end of the chin.
+        plane=ss(z,39,79)*(1.-ss(y,1476,1506))*ss(y,1413,1437)
+        dx+=s*((2.36-.323*s)*plane*bump(52,1452.,16.67,10.16)
+               -2.38*far*bump(48.2,1472.,14.74,18.21)
+               -1.71*front*bump(26.4,1425.71,15.73,14.9))
+        dz+=front*(.528*bump(25.89,1456.1,7.12,6.39)-.536*bump(7.,1429.4,18.6,7.95))
+        # Model concha, posterior ridge, antitragus, free helix and the
+        # detached pad of each lobe in a local sagittal section.
+        pinna=ss(u,62.3,70.1)*ss(z,22.9,31.4)*(1.-ss(z,53.1,63.))*ss(y,1467,1475)*(1.-ss(y,1528,1534))
+        def earpoint(d,h,rx,ry):
+            return bell((z-d)/rx)*bell((y-h-.681*s)/ry)
+        bowl=earpoint(43.7,1498.5,4.74,6.92)
+        rim=earpoint(36.93,1508.,3.05,10.42)
+        fan=earpoint(40.2,1516.3,3.99,5.12)
+        teardrop=earpoint(46.1,1479.5,6.13,6.56)
+        notch=earpoint(42.15,1486.5,2.87,2.34)
+        lip=earpoint(49.3,1494.4,2.96,3.37)
+        dx+=s*pinna*(-1.693*bowl+1.976*rim+1.215*fan-.976*notch+.771*lip+1.334*teardrop)
+        dy+=pinna*(-1.83*teardrop+.49*rim-.488*bowl-.719*lip)
+        dz+=pinna*(1.692*teardrop-1.036*lip-.64*rim+.314*bowl)
+        # Roll the helix back around the head and detach the lobe
+        # gradually from the face. Preserve the concha depth and tragus.
+        curl=ss(u,64.,81.)*ss(y,1468.,1479.)*(1-ss(y,1521.,1532.))
+        base=earpoint(44.8,1477.9,7.45,7.91)
+        helixvalley=earpoint(34.,1500.,1.976,13.85)
+        arch=earpoint(38.9,1516.,3.06,3.03)
+        fork=earpoint(39.8,1505.2,2.56,5.24)
+        pin=earpoint(48.2,1493.6,3.27,2.37)
+        dx+=s*curl*(-(3.19-.388*s)-.911*base-1.816*helixvalley+1.337*arch+1.068*fork+1.021*pin)
+        dy+=curl*(3.185*ss(u,75.,82.)*base-1.611*earpoint(37.,1519.,6.75,4.24))
+        dz+=curl*(-1.062+.993*earpoint(35.1,1510.7,7.61,11.4)+1.526*base)
+        # The tendon runs down and forward from just under the ear.
+        # Keep the seam of the stand collar and the occiput fixed.
+        h=ss(y,1380.,1399.)*(1.-ss(y,1455.,1471.))*ss(u,9.,27.)
+        exposure=ss(z,2.,24.)*(1.-ss(z,71.,92.))
+        mastoid=64.7-.437*(y-1393.)
+        ridgeZ=bell((z-mastoid)/9.64)
+        spine=h*exposure*(1.-ss(y,1421.,1456.)*ss(z,53.,79.))
+        channel=bell((z-mastoid+13.42)/8.48)
+        dx+=s*spine*(-3.16+3.628*ridgeZ-2.31*channel-1.78*bell((y-1412.)/12.8))
+        dz+=spine*(2.016*ridgeZ-.782*channel-.752)
+        # A soft submandibular hollow, jaw corner and thyroid notch.
+        sub=ss(z,54.,72.)*(1.-ss(z,90.,118.))*ss(y,1388.,1397.)*(1.-ss(y,1427.,1448.))
+        dz+=sub*(3.41*bump(1.,1391.6,8.1,5.39)-2.43*bump(7.,1404.,12.2,8.1)-2.786*bump(18.,1398.,8.,14.5))
+        dy+=sub*(3.28*bump(20.,1411.2,21.6,13.8)+1.432*bump(36.1,1424.3,16.,11.5))
+        mass=bell((y-1436.4+.208*(z-75.))/8.62)*ss(z,40.,64.)*(1.-ss(z,87.,113.))
+        dx+=s*mass*ss(u,29.,47.)*1.817
+        # The pinna has a rolled outer rim, an undercut at the notch
+        # and a convex pad hanging free below the tragus. Work in the
+        # shaped sagittal section so these are editable in the cage.
+        ex,ey,ez=u+s*dx,y+dy,z+dz
+        if 62.<ex and 1464.<ey<1538. and 16.<ez<69.:
+            def patch(c,h,b,g):
+                return bell((ez-c)/b)*bell((ey-h-.46*s)/g)
+            a=ss(ex,62.4,69.8)*ss(ez,16.8,24.6)*(1.-ss(ez,56.,68.))
+            a*=ss(ey,1464.,1472.)*(1.-ss(ey,1531.,1538.))
+            back=ss(ex,71.,79.)
+            pad=patch(47.,1479.3,9.1,8.4)
+            hinge=patch(53.4,1481.6,4.1,6.7)
+            tragus=patch(51.2,1497.4,3.71,4.88)
+            notch=patch(48.9,1489.6,2.48,2.22)
+            anti=patch(44.6,1491.1,3.52,2.49)
+            crus=patch(40.16,1508.4,3.72,3.08)
+            apex=patch(38.,1528.3,12.8,6.11)
+            lower=patch(37.,1496.,3.59,9.11)
+            gutter=patch(31.9,1509.3,1.88,7.46)
+            dx+=s*a*((.8+1.42*ss(ex,70.5,75.))*pad-.65*hinge+
+                     3.12*tragus-1.215*notch+1.33*anti-.75*crus+
+                     (1.89*lower-1.523*gutter-1.653*apex)*back)
+            dx-=s*a*ss(ey,1521.,1532.)*ss(ex,71.2,79.5)*1.735
+            dy+=a*(-1.381*pad+.927*hinge-.84*tragus+.913*anti-.692*crus+
+                   1.891*patch(33.,1524.2,6.,5.34)-1.781*apex*ss(ez,37.,48.))
+            dz+=a*(-1.82*pad-1.63*tragus+1.624*anti+
+                   (ez-45.)*.124*pad-1.293*apex+1.812*back*lower+
+                   .793*gutter-.712*crus)
+            # The scapha dives between the rolled helix and the stem of
+            # the antihelix. Its course is narrower in the lower half.
+            z0,y0,x0=z+dz,y+dy,u+s*dx
+            hh=y0-1509.2-.61*s
+            shell=ss(x0,69.4,77.8)
+            arch=31.81-.132*hh+.018*hh*hh+.38*s
+            scapha=bell((z0-arch)/1.961)*bell((hh-1.3)/14.62)
+            outer=bell((z0-arch+3.106)/1.82)*bell(hh/16.17)
+            def rise(depth,alt,wide,high,slope=.0):
+                return bell((z0-depth)/wide)*bell((hh-alt-slope*(z0-depth))/high)
+            # The antihelix forks just above the concha. Leave the
+            # triangular fossa shallow and the lower crus in relief.
+            fossa=rise(40.91,6.1,3.54,2.64,-.21)
+            upper=rise(36.98,7.64,2.477,6.822,-.94)
+            lower=rise(40.82,2.02,4.71,1.883,-.24)
+            cymba=rise(43.69,-.608,3.42,2.318,-.16)
+            root=rise(46.1,-3.71,4.2,1.87,.35)
+            trag=rise(51.58,-11.34,3.97,4.017,-.1)
+            inter=rise(48.21,-18.634,2.019,2.71)
+            anti=rise(43.18,-17.19,3.751,2.341,-.24)
+            rim=rise(39.68,-9.83,2.693,7.81)
+            tip=rise(46.88,-29.73,8.96,6.63)
+            dx+=s*a*(shell*(-2.876*scapha+1.134*outer+1.81*upper-
+                  2.475*fossa+1.41*lower+.676*anti+.992*rim)+
+                  ss(x0,66.7,72.)*(-.424*cymba+1.176*root+2.699*trag-1.839*inter))
+            dy+=a*(shell*(.617*outer+.846*upper+.73*anti)-
+                   1.12*inter-.528*trag+.916*cymba+1.482*tip)
+            dz+=a*(shell*(-.892*outer+.316*scapha+1.323*anti-.718*rim)-
+                   1.461*trag+1.09*inter-1.226*root+.822*tip)
+        pt+=V((dx,-dz,dy))*.001
+    body.data.update()
+rest_finish()
+
+def fit_neck():
+    # The fitted collar presses the trapezius and the base of the neck
+    # inwards. Ease this off below the shoulder seam and above the binding.
+    # The anterior midline, chin, jaw, nape and occiput stay in place.
+    for v in body.data.vertices:
+        p=v.co
+        u,y,z=abs(p.x)*1000.,p.z*1000.,-p.y*1000.-6.
+        if not(1300.<y<1422.) or u>=140.:continue
+        side=arc((u-17.)/31.)
+        last=1406.+8.3*arc((9.-z)/29.)
+        reach=arc((y-1302.)/19.)*(1.-arc((y-1389.)/(last-1389.)))
+        # Upper shoulder seam widens below the stand.
+        radius=65.6+13.1*(1.-arc((y-1317.)/52.))
+        t=z/max(1.,math.hypot(u,z))
+        radius-=3.4*max(0.,-t)*arc((y-1333.)/37.)
+        delta=math.hypot(u,z)-radius
+        inward=.5*(delta+math.sqrt(delta*delta+14.))*side*reach
+        m=1.-inward/max(1.,math.hypot(u,z))
+        p.x*=m
+        p.y=-(6.+m*z)*.001
+    body.data.update()
+fit_neck()
+
+# Fit the cut line to the real intersection between hair and neck at rest.
+# A rigid head weight at the nape slips under the skin when looking down.
+# The lower fade gets evaluated neck weights, the upper tips follow the cap.
+def fit_nape():
+    from mathutils.bvhtree import BVHTree
+    from mathutils.geometry import barycentric_transform
+    hair=scene.objects['Hair']
+    tuft=scene.objects['Combed hair']
+    arm=next(m for m in body.modifiers if m.type=='ARMATURE')
+    arm.show_viewport=False
+    smooth=body.modifiers.new('Neck rest surface','SUBSURF')
+    smooth.levels=1
+    bpy.context.view_layer.update()
+    base=body.evaluated_get(bpy.context.evaluated_depsgraph_get()).data
+    def surface(ob,mesh):
+        coords=[v.co.copy() for v in mesh.vertices]
+        mesh.calc_loop_triangles()
+        faces=[list(t.vertices) for t in mesh.loop_triangles if t.center.y>-.062 and 1.38<t.center.z<1.55 and abs(t.center.x)<.082]
+        groups={v.index:{ob.vertex_groups[g.group].name:g.weight for g in v.groups if g.weight>.00002} for v in mesh.vertices if 1.35<v.co.z<1.57 and abs(v.co.x)<.092}
+        return BVHTree.FromPolygons(coords,faces,all_triangles=True),coords,faces,groups
+    # Lay the trimmed hair back along the temples. Displace the whole
+    # groom by the same continuous field, including its undercoat and
+    # crest, with zero displacement and slope near the scalp.
+    origin=V((0.,-.046,1.538))
+    skull=BVHTree.FromPolygons([v.co for v in base.vertices],[list(f.vertices) for f in base.polygons])
+    def settle(p):
+        if p.z<1.513:return p
+        d=p-origin
+        ray=d.normalized()
+        pt=skull.ray_cast(origin+ray*.234,-ray,.215)[0]
+        if pt is None:return p
+        excess=max(0.,d.length-(pt-origin).length-.0026)
+        if excess==0.:return p
+        x,y,z=pt
+        crown=arc((z-1.565)/.048)
+        front=arc((-y-.031)/.074)
+        side=arc((abs(x)-.014)/.048)
+        mass=.457+.093*side+.046*front-.215*crown
+        # Flat at the part and deeper where a lock leaves the forehead.
+        part=x+.029-.208*(y+.112)-.0051*sin(26.*y+.16)
+        valley=.083/(1.+(part/.012)**2)
+        lane=part-.051*(z-1.571)-.00176*sin(y*54.-x*15.)
+        streak=.113*sin(lane*439.-.4)*sin(14.*x+17.*y)+.072*sin(lane*202.+.54)
+        k=arc((p.z-1.513)/.039)
+        depth=excess*excess/(excess+.0033)*k
+        move=V((.221*crown-.147*side,.099*front,.0))
+        move-=ray*move.dot(ray)
+        return p+depth*(move-ray*(mass+valley+streak))
+    for ob in (hair,tuft):
+        for v in ob.data.vertices:
+            if v.co.z>1.513:v.co=settle(v.co)
+        ob.data.update()
+    skin=surface(body,base)
+    hat=surface(hair,hair.data)
+    body.modifiers.remove(smooth)
+    arm.show_viewport=True
+    bpy.context.view_layer.update()
+    def cast(layer,x,z):
+        return layer[0].ray_cast(V((x,.123,z)),V((0.,-1.,0.)),.184)
+    def influence(layer,hit,amount,dst):
+        if amount<.000001:return
+        pts=layer[2][hit[2]]
+        w=barycentric_transform(hit[0],*(layer[1][i] for i in pts),V((1,0,0)),V((0,1,0)),V((0,0,1)))
+        for i,a in zip(pts,w):
+            for group,p in layer[3][i].items():
+                dst[group]=dst.get(group,0.)+amount*max(0.,a)*p
+    rows=[]
+    for k in range(125):
+        x=(k-62)*.001
+        z=1.429
+        while z<1.503:
+            f=cast(skin,x,z)[0];c=cast(hat,x,z)[0]
+            if f and c and c.y>=f.y:break
+            z+=.00066
+        rows.append(z)
+    for it in range(8):rows=rows[:1]+[(a+b*2+c)/4 for a,b,c in zip(rows,rows[1:],rows[2:])]+rows[-1:]
+    def contour(x):
+        u=x*1000+62;i=int(u)
+        return rows[i]+(rows[i+1]-rows[i])*(u-i)+.00192*sin(151*x+.15)+.00073*sin(651*x)
+    # Taper the visible edge of the cap itself. Its local rest-space
+    # value is stable through the blink, turn and neck flexion.
+    edge=hair.data.attributes.new('_nape','FLOAT','POINT')
+    limits=[]
+    for vertex in hair.data.vertices:
+        x,y,z=vertex.co
+        if z>1.51 or abs(x)>.059 or y<-.026:
+            limits.append(1.)
+        else:
+            hairline=contour(x)
+            fall=arc((z-hairline+.004)/.014)
+            corner=arc((abs(x)-.044)/.014)
+            limits.append(1.-(1.-fall)*(1.-corner))
+    edge.data.foreach_set('value',limits)
+    maxErr=0.
+    indices=[k for k,*_ in nape_slots]
+    tuft.vertex_groups['head'].remove(indices)
+    for k,x,t,length,band,turn,bend in nape_slots:
+        corner=arc((abs(x)-.0319)/.016)
+        rail=contour(x)+.0034*corner
+        z=rail-.00794+t*.0207 if length==0 else rail-.00779+band+t*length
+        f=cast(skin,x,z);c=cast(hat,x,z)
+        if not f[0]:raise ValueError(('empty nape',x,z))
+        reach=max(0.,c[0].y-f[0].y) if c[0] else 0.
+        amount=arc((z-rail+.005)/.017)*arc(reach/.0039)*arc(t*4.7)
+        cover=reach*amount
+        if not length:
+            leaf=.0014*arc(t*6.2)*(1.-arc((t-.54)/.43))-.00026-.0003*arc((t-.68)/.28)
+        else:
+            leaf=-.00019-.00021*t+turn*sin(pi*t)**.721+.162*bend*sin(2*pi*t)
+            if length>.029:leaf+=.00052*sin(pi*t)
+        p=f[0].copy()
+        p.y+=cover+leaf
+        tuft.data.vertices[k].co=p
+        if t==0:maxErr=max(maxErr,abs(cover+leaf))
+        weights={}
+        influence(skin,f,1.-amount,weights)
+        influence(hat,c,amount,weights)
+        weights=sorted(weights.items(),key=lambda p:-p[1])[:4]
+        total=sum(w for _,w in weights)
+        for name,val in weights:
+            if val<=.0000001:continue
+            group=tuft.vertex_groups.get(name) or tuft.vertex_groups.new(name=name)
+            group.add([k],val/total,'REPLACE')
+    tuft.data.update()
+    print('Nape edge',maxErr*1000.,len(nape_slots),'vertices')
+    assert maxErr<.00063
+fit_nape()
 
 # Root a sparse second layer of eyebrow fibres on the evaluated skin.
 # Both lift tracks use the same distance weights as the underlying brows.
@@ -758,8 +1191,8 @@ def brow_mesh():
         uv.data[l.index].uv=(i%2,(i%10//2)*.25)
     ob=bpy.data.objects.new('Brow fibres',mesh)
     scene.collection.objects.link(ob)
-    colour=mat('Guard hairs','#4b2d20',.723)
-    colour.node_tree.nodes['Principled BSDF'].inputs['Alpha'].default_value=.179
+    colour=mat('Guard hairs','#4b2d20',.771)
+    colour.node_tree.nodes['Principled BSDF'].inputs['Alpha'].default_value=.462
     colour.surface_render_method='DITHERED'
     put(ob,colour)
     armature_obj(ob)
@@ -767,6 +1200,7 @@ def brow_mesh():
 brow_mesh()
 
 active(body)
+body['refineProfile']=True
 sub=body.modifiers.new('Facial refinement','SUBSURF')
 sub.levels=1;sub.render_levels=2
 shapes=body.shape_key_add(name='Basis')
@@ -783,8 +1217,15 @@ for name,delta in deltas:
         roll=arc((d-91.)/21.)*arc((1516.-h)/10.)*arc((h-1439.)/10.)
         cheek=math.exp(-((x-35.)/15.9)**2-((h-1481.8)/24.1)**2)
         pad=roll*cheek*(1.17 if pos.x<0 else .79)
-        key.data[i].co.z+=.00589*pad
-        key.data[i].co.y-=.0034*pad
+        key.data[i].co.z+=.00496*pad
+        # A smile lifts the outer commissure first. Let the lower lip
+        # stretch with the cheek, with a little asymmetry across the centre.
+        if h<1472.:
+            tip=math.exp(-((x-20.94)/7.46)**2-((h-1450.9)/7.42)**2)
+            bridge=math.exp(-((x-8.31)/12.27)**2-((h-1449.2)/6.46)**2)
+            key.data[i].co.z+=roll*(-.00142*tip*(.82 if pos.x<0 else 1.287)+.00073*bridge)
+            key.data[i].co.y+=roll*(.0026*tip-.00096*bridge)
+        key.data[i].co.y-=.00298*pad
         key.data[i].co.x+=(-.00292 if pos.x<0 else .0011)*pad
     expression(key,name)
 # The upper margin moves by 9 mm at the pupil but much less at either
@@ -837,6 +1278,10 @@ def eyelashes():
         for upper,count in [(True,124),(False,68)]:
             for i in range(count):
                 t=(i+rr(.03,.97))/count
+                # Vary the spacing on each lid. The four-hair tufts share
+                # a small fan rather than a uniformly distributed tangent.
+                t+=sin(pi*t)*(.0023*sin(73*t+.43*side)+.00175*sin(111*t-1.12*side))
+                bunch=sin(92.*t+side*.973+(0 if upper else .534))
                 x=19.87+22.18*t
                 region=int((x-19.)/2.)
                 frac=(x-curve[region][0])/2.
@@ -849,13 +1294,14 @@ def eyelashes():
                 d=blink_pos-pos
                 errors.append(dist*1000.)
                 growth=.38+.62*sin(pi*t*.92)**.491
-                length=(rr(4.24,6.77) if upper else rr(2.13,3.91))*growth
+                length=(rr(4.13,6.67) if upper else rr(1.27,3.29))*growth
+                length*=.89+.116*bunch+.083*sin(t*31.7+side*.516)
                 group=.083*sin(50.*t+.83*side)+.064*cos(130.*t)
-                outward=side*(-.191+.873*t+group+rr(-.122,.116))
+                outward=side*(-.214+.924*t+group+.103*bunch+rr(-.152,.179))
                 bend=rr(.154,.396) if upper else -rr(.149,.328)
                 down=rr(-.309,-.019) if upper else rr(-.69,-.404)
                 blink=(.542+.197*sin(t*pi)) if upper else .052
-                radius=rr(.051,.091) if upper else rr(.047,.074)
+                radius=rr(.046,.093) if upper else rr(.032,.057)
                 edge=V((1.,outward,.23*sin(t*152.))).normalized()
                 direction=V((outward,-1.,down)).normalized()
                 start=len(vertices)
@@ -864,7 +1310,7 @@ def eyelashes():
                     f=j/5.
                     v=direction*(f*length-.119)
                     v.z+=length*bend*f*f
-                    v.x+=length*group*.347*f*f
+                    v.x+=length*(group*.316-.097*side*bunch)*f*f
                     width=radius*(1.-.902*f**1.366)
                     for sign in [-1,1]:
                         root=pos+(v+edge*(sign*width))*.001
@@ -898,7 +1344,7 @@ def eyelashes():
         expression(block,name)
 eyelashes()
 # Indigo work coat. Dress forms and radial seams follow the rest rig in metres.
-coat=mat('Storm blue ramie','#38516a',.83)
+coat=mat('Storm blue ramie','#375065',.83)
 trousers=mat('Charcoal twill','#283136',.86)
 collar=mat('Oat linen','#c3b595',.74)
 border=mat('Indigo binding','#1a3343',.64)
@@ -914,7 +1360,8 @@ def loft(name,sections,m,segments=38,fold=.004,thick=.003,stripes=()):
         rows=[]
         for a,b in zip(sections,sections[1:]):
             rows.append(a)
-            keys=set(a[3])|set(b[3])
+            # Vertex-group insertion order must not depend on a process hash seed.
+            keys=sorted(set(a[3])|set(b[3]))
             rows.append((*(a[i].lerp(b[i],.5) for i in range(3)),{k:.5*(a[3].get(k,0)+b[3].get(k,0)) for k in keys}))
         sections=rows+[sections[-1]]
         segments=42 if name.startswith('leg') else 52
@@ -948,6 +1395,25 @@ def loft(name,sections,m,segments=38,fold=.004,thick=.003,stripes=()):
                         k+=chest*span*(crease+.0037*cos(74*x+15.*h))
                         k-=.0032*chest*span*math.exp(-((d-1.196)/.011)**2)
                         k-=.0022*math.exp(-((h-1.225)/.145)**2)*math.exp(-((x-lap)/.018)**2)
+                    # Gravity below the arm hole. The open side of the
+                    # fold is broader than the turned, compressed side.
+                    def dart(d,w):
+                        q=d/w
+                        return .761*math.exp(-((q+1.27)/1.3)**2)-math.exp(-q*q)+.279*math.exp(-((q-1.69)/1.2)**2)
+                    x=rad.x;rad_x=abs(x)
+                    pylon=arc((rad_x-.041)/.103)*arc((h-1.19)/.07)*arc((1.355-h)/.031)
+                    front=arc((-sin(t)-.08)/.51)
+                    vig=arc((h-1.006)/.029)*arc((1.341-h)/.042)
+                    arm_pull=h-.234*rad_x+.026*math.sin(x*12.19+.613)
+                    toward=h+.44*rad_x-.037*math.exp(-((x-.048)/.063)**2)
+                    k+=pylon*(.0069*dart(arm_pull-1.209,.0163)+.0073*dart(toward-1.362-.063*x,.0126))
+                    k+=vig*front*.0063*dart(h+.252*x+.043*sin(14*x+.471)-1.14,.0147)
+                    k+=vig*(.0051*dart(h-.269*x-.041*sin(20*x+.917)-1.094,.015)*front+.0048*dart(toward-1.163,.0107))
+                    k+=.0081*dart(h-.068*x+.01*cos(26*x+.731)-1.031,.0126)*arc((h-1.001)/.018)*(.67+.33*sin(6*t+.47))
+                    k+=.00397*dart(h+.116*x+.011*sin(27*x+.321)-1.068,.0122)*arc((h-1.001)/.023)
+                    k+=vig*arc((sin(t)-.07)/.82)*(.00656*dart(h+.247*x-.021*sin(32*x-.261)-1.146,.0149)+.0061*dart(h-.298*x-1.276,.0164))
+                    # The sash presses down the sharp ridges directly under it.
+                    k*=1.-.68*arc((h-.952)/.021)*arc((1.023-h)/.019)
                 else:
                     side=1 if name.endswith('l') else -1
                     arch=math.exp(-((q-.509)/.163)**2)
@@ -956,6 +1422,19 @@ def loft(name,sections,m,segments=38,fold=.004,thick=.003,stripes=()):
                     bias=q+.016*cos(2*t+.3)+.013*sin(3*t+side*1.9*q)
                     k=fold*(.58*sin(7*t+5*q)+.39*sin(13*t-7*q+side*.42))
                     k+=fold*(arch+end*.66)*strain*(1.63*sin(bias*73+t*side)+.93*sin(bias*107-4*t))
+                    if name.startswith('sleeve'):
+                        # Seams are stiffer than diagonal folds. Stagger the
+                        # two arms without disturbing the fitted wrist.
+                        shoulder=math.exp(-((q-.344)/.138)**2)
+                        relax=math.exp(-((q-.683)/.17)**2)
+                        sideface=side*cos(t)
+                        ridge=q+.022*sin(t+.47)-.016*sideface+.007*cos(3*t+.313)
+                        def turn(r,w):
+                            d=r/w
+                            return .57*math.exp(-((d+.976)/1.47)**2)-math.exp(-d*d)+.213*math.exp(-((d-1.59)/1.37)**2)
+                        k+=shoulder*(.0095*turn(ridge-.323-.095*sin(t+.3),.031)+.0073*turn(ridge-.419+.041*cos(t),.027))
+                        k+=relax*(.0096*turn(ridge-.714+.081*sin(t+.46)+side*.016,.026)+.00823*turn(ridge-.637-.083*sideface,.027))
+                        k+=relax*(.0037*cos(t*8+.711+q*13)+.0031*sin(t*5+q*7-side*.49))
                     if name.startswith('leg'):
                         # Long lines under weight, diagonals pulled into the side seams.
                         # The cloth rounds the kneecap. Fold surplus behind it.
@@ -985,18 +1464,50 @@ def loft(name,sections,m,segments=38,fold=.004,thick=.003,stripes=()):
                     k*=min(1.,max(0.,(1.-q)*17.5))*min(1.,max(0.,q*10.))
             if name.startswith('sleeve'):k*=1.-.948*arc((q-.682)/.151)
             point=p+rad+rad.normalized()*k
+            # Linen returns under the indigo binding. The fold has the
+            # same centreline and crease angle in all three layers.
+            if name.startswith('sleeve') or name in ['Cuff seam','Cuff braid']:
+                if name.startswith('sleeve'):
+                    amt=arc((q-.621)/.186)
+                    a=1 if name.endswith('l') else -1
+                else:
+                    amt=1.
+                    a=1 if point.x>0 else -1
+                carrier=V((a*.426,-.144,1.0236))
+                axis=V((a*.47,-.731,-.481)).normalized()
+                shift=point-carrier
+                along=shift.dot(axis)
+                radial=shift-axis*along
+                u0=axis.cross(V((0,0,1))).normalized()
+                v0=axis.cross(u0)
+                aa=math.atan2(radial.dot(u0),radial.dot(v0))
+                strain=.958+.033*cos(2*aa-.317)-.034*sin(aa+.161)+.019*cos(4*aa-.963)+.014*sin(6*aa+along*26)
+                point+=radial*((strain-1)*amt)
+                point+=axis*amt*(.00251*sin(3*aa+.487*a)+.00109*cos(6*aa+along*18))
             if name.startswith('leg'):
                 # Bias cut along the instep. The narrow turn-up is part of the
                 # same trouser panel, so its lip cannot clip through the leg.
                 tension=arc((q-.764)/.218)
                 point.z+=tension*(.0061+.0148*arc((sin(t)-.19)/.766)+.0023*sin(3*t+side*.566)+.0018*sin(5*t-.322))
                 point+=rad.normalized()*(tension*(.00167*sin(7*t+side)+.00271*cos(4*t-.77)))
+            if name=='Tailored jacket':
+                a=abs(math.atan2(point.x/.215,(-point.y+.005)/.155))
+                spring=arc((a-1.609)/.386)*(1.-arc((a-2.75)/.38))*max(0.,min(1.,(.961-point.z)/.178))*.013
+                point.x+=point.x*spring/.213
+                point.y+=spring
             verts.append(point)
             weights.append(weight)
             if i:
                 a=(i-1)*segments+j;b=(i-1)*segments+(j+1)%segments
                 faces.append([a,b,b+segments,a+segments])
-                uvs.extend([(j/segments,(i-1)/(total-1)),((j+1)/segments,(i-1)/(total-1)),((j+1)/segments,i/(total-1)),(j/segments,i/(total-1))])
+                if name=='Raised collar':
+                    # Keep the running stitch 5 mm below the rolled edge
+                    # when specifying extra rings on the turned-in facing.
+                    folds=(0.,.173,.387,.59,.65,.707,.766,.826,.929,1.)
+                    assert len(folds)==total
+                    lo,hi=folds[i-1:i+1]
+                else:lo,hi=(i-1)/(total-1),i/(total-1)
+                uvs.extend([(j/segments,lo),((j+1)/segments,lo),((j+1)/segments,hi),(j/segments,hi)])
 
     if name=='Tailored jacket' or name.startswith('sleeve'):
         cloth[name]=(verts,faces,weights,segments)
@@ -1032,7 +1543,7 @@ def garment(name,verts,faces,weights,uvs,m,tailoring,thick,stripes=(),segments=0
             if p.index//segments in stripes:p.material_index=1
         assert sum(p.material_index for p in data.polygons)==len(stripes)*segments
     for i,d in enumerate(weights):
-        for k,w in d.items():
+        for k,w in sorted(d.items()):
             if w>0:
                 g=obj.vertex_groups.get(k) or obj.vertex_groups.new(name=k);g.add([i],w,'REPLACE')
     active(obj)
@@ -1040,9 +1551,38 @@ def garment(name,verts,faces,weights,uvs,m,tailoring,thick,stripes=(),segments=0
         mod=obj.modifiers.new('Tailoring','SUBSURF');mod.levels=1
         bpy.ops.object.modifier_apply(modifier=mod.name)
     if thick:
+        front_count=len(data.vertices)
         mod=obj.modifiers.new('Bound edges','SOLIDIFY');mod.thickness=thick;mod.offset=0
         if tailoring:mod.use_rim_only=True
         bpy.ops.object.modifier_apply(modifier=mod.name)
+        # Solidify duplicates the UV at the two ends of a thickness edge.
+        # Carry the grain along the hem, stepping across the edge in a
+        # perpendicular direction at its physical width. Keep the primary
+        # cloth islands intact, including the intentional selvedge seam.
+        data=obj.data
+        uv=data.uv_layers.active.data
+        cut=0
+        for f in data.polygons:
+            ids=list(f.loop_indices)
+            outer=[i for i in ids if data.loops[i].vertex_index<front_count]
+            if not outer or len(outer)==len(ids):continue
+            assert len(ids)==4 and len(outer)==2
+            if ids.index(outer[1])!=ids.index(outer[0])+1:outer.reverse()
+            a,b=outer
+            point=lambda i:data.vertices[data.loops[i].vertex_index].co
+            run=(point(a)-point(b)).length
+            along=uv[b].uv-uv[a].uv
+            assert run>1e-7 and along.length>1e-7,(name,f.index,run,along)
+            cross=V((along.y,-along.x))/run
+            for i in ids:
+                if i in outer:continue
+                front=min(outer,key=lambda j:(uv[j].uv-uv[i].uv).length)
+                assert (uv[i].uv-uv[front].uv).length<1e-6
+                uv[i].uv=uv[front].uv+cross*max(.00001,(point(i)-point(front)).length)
+            cut+=1
+        assert cut>0
+        obj['hemUVFaces']=cut
+        data.update()
     armature_obj(obj)
     return obj
 # Original cotton slip-ons. The outsole is measured from the same last as the
@@ -1050,7 +1590,7 @@ def garment(name,verts,faces,weights,uvs,m,tailoring,thick,stripes=(),segments=0
 # y=-forward, x runs along the foot width. The heel and forefoot plant on
 # one common plane. Avoid the large air gap of a boot with a raised heel.
 def shoes():
-    upper=mat('Shoes','#242328',.815)
+    upper=mat('Shoes','#232326',.815)
     sole=mat('Worked sole','#988369',.857)
     piping=mat('Shoe binding','#161c21',.692)
     lining=mat('Dark socks','#332e28',.828)
@@ -1121,10 +1661,19 @@ def shoes():
             a=n//4-i;b=n//4+i
             ring=list(dict.fromkeys(start+p%n for p in [a,b,b+1,a-1]))
             faces.append(ring)
-            uvs.extend([((p-start)/n,0.) for p in ring]);orders.append(1)
+            # Planar sole chart independent of the curved sidewall.
+            uvs.extend([(.5+3.64*(verts[p].x-head(bone).x),.247-3.64*verts[p].y) for p in ring])
+            orders.append(1)
         # The sock continues inside the leg. Close it without an exposed hole.
         ring=[len(verts)-n+i for i in range(n)]
-        faces.append(ring);uvs.extend([(i/n,1.) for i in range(n)]);orders.append(3)
+        centre=len(verts)
+        verts.append(sum((verts[p] for p in ring),V((0.,0.,0.)))/n)
+        weights.append(weights[ring[0]].copy())
+        for i,p in enumerate(ring):
+            cap=[p,ring[(i+1)%n],centre]
+            faces.append(cap)
+            uvs.extend([(.5+6.*(verts[q].x-head(bone).x),.5-6.*verts[q].y) for q in cap])
+            orders.append(3)
     obj=garment('Shoes',verts,faces,weights,uvs,upper,False,0)
     for m in [sole,piping,lining]:obj.data.materials.append(m)
     for poly,idx in zip(obj.data.polygons,orders):poly.material_index=idx
@@ -1136,8 +1685,12 @@ def shoes():
 shoes()
 def spine(z):
     if z<.91:return {'pelvis':1.}
-    if z<1.015:return {'spine_01':.8,'spine_02':.2}
-    if z<1.13:return {'spine_02':.67,'spine_03':.33}
+    # Use the same weights through and just above the wrapped sash.
+    # A hard change at its upper edge let the jacket fold through it
+    # while the wearer leaned forward to sit or to stand.
+    a=arc((z-1.031)/.082)
+    b=arc((z-1.105)/.072)
+    if z<1.178:return {'spine_01':.8*(1-a),'spine_02':(.2+.47*a)*(1-b),'spine_03':.33*a+.67*b}
     return {'spine_03':1}
 def vest(name,sec,m,fold=.004):
     obj=loft(name,[(V((0,y,z)),V((a,0,0)),V((0,b,0)),spine(z)) for z,y,a,b in sec],m,82,fold)
@@ -1151,8 +1704,8 @@ def vest(name,sec,m,fold=.004):
     return obj
 profile=[(.783,.002,.216,.155),(.795,.003,.218,.157),(.82,.005,.214,.151),(.85,.007,.207,.149),(.92,.012,.187,.143),(.964,.014,.166,.133),(.983,.015,.162,.13),(1.002,.015,.163,.127),(1.025,.009,.17,.135),(1.045,.004,.183,.14),(1.061,.009,.18,.142),(1.09,.008,.181,.142),(1.14,.008,.186,.143),(1.18,.002,.202,.146),(1.229,.003,.21,.139),(1.26,.005,.215,.137),(1.288,.009,.22,.127),(1.306,.012,.216,.119),(1.325,.007,.207,.11),(1.347,.006,.16,.097),(1.364,.003,.079,.084)]
 vest('Tailored jacket',profile,coat)
-vest('Waist sash',[(z,.014,.18,.147) for z in [.969,.975,.994,1.002,1.008]],border,.0015)
-vest('Raised collar',[(1.331,.001,.093,.084),(1.355,-.004,.092,.089),(1.384,-.009,.081,.085),(1.393,-.012,.079,.082),(1.395,-.012,.076,.079),(1.383,-.012,.064,.070)],collar,.0017)
+# Fit the wrapped sash after the placket is sewn.
+vest('Raised collar',[(1.331,0.,.0976,.091),(1.355,-.004,.092,.089),(1.384,-.008,.083,.085),(1.392,-.009,.081,.083),(1.395,-.009,.0795,.081),(1.3962,-.009,.0774,.0796),(1.3952,-.009,.0753,.078),(1.391,-.008,.074,.0774),(1.38,-.006,.0763,.0794),(1.372,-.005,.0779,.081)],collar,.00093)
 vest('Collar braid',[(1.343,.001,.106,.099),(1.352,-.004,.1,.097),(1.371,-.007,.093,.094),(1.377,-.008,.091,.094),(1.38,-.01,.09,.094),(1.382,-.01,.087,.091),(1.378,-.008,.081,.088)],border,.00067)
 def blend(a,b,s):
     k=max(0.,min(1.,s));return {a:1.-k,b:k}
@@ -1312,11 +1865,11 @@ def embroidered_closure():
         return p
     def weights(p):
         influence={}
-        for xyz,i,d in kd.find_n(p,4):
+        for xyz,i,d in sorted(kd.find_n(p,4),key=lambda row:(row[2],row[1])):
             for g in ob.data.vertices[i].groups:
                 key=ob.vertex_groups[g.group].name
                 influence[key]=influence.get(key,0)+g.weight/max(.000025,d*d)
-        n=sum(influence.values())
+        n=math.fsum(influence.values())
         return {k:w/n for k,w in influence.items() if w>0}
     def curve(z):
         # Ease the two bends. There is no exposed round hose along the join.
@@ -1421,9 +1974,156 @@ def embroidered_closure():
         mod=closure.modifiers.new('Finishing pass','SUBSURF')
         mod.levels=0;mod.render_levels=1
 embroidered_closure()
+
+# A sash has to sit on the actual folds under tension. Cast through
+# the jacket, facing and piping, following the outermost surface. Each
+# layer is rolled underneath. All points share the local torso binding.
+def sash():
+    from mathutils.bvhtree import BVHTree
+    cloth_trees=[]
+    for name in ['Tailored jacket','Folded placket','Rolled piping','Placket stitches']:
+        data=scene.objects[name].data
+        cloth_trees.append(BVHTree.FromPolygons([v.co for v in data.vertices],[list(f.vertices) for f in data.polygons]))
+    n=152
+    depths=[]
+    def ray(j,z):
+        t=j*2*pi/n
+        return V((0.,.014,z)),V((cos(t),sin(t),0.))
+    def surface(j,z):
+        c,r=ray(j,z)
+        hits=[.31-d for tree in cloth_trees if (d:=tree.ray_cast(c+r*.31,-r,.31)[3]) is not None]
+        if not hits:raise ValueError(('missing garment below belt',j,z))
+        return max(hits)
+    levels=[.969,.9705,.972,.975,.983,.994,1.001,1.005,1.007,1.008]
+    for k,h in enumerate(levels):
+        vals=[surface(j,h) for j in range(n)]
+        base=vals[:]
+        for _ in range(3):
+            # Carry tension over small recesses without passing through
+            # the crown of a fold. Do not bridge to a different body part.
+            vals=[max(base[j],(vals[(j-1)%n]+vals[(j+1)%n]+vals[j]*2)/4-.00008) for j in range(n)]
+        depths.append(vals)
+    profile=[(0,-.00035),(0,.0007),(1,.00231),(2,.00281),(3,.00277),(4,.00291),(5,.00305),(6,.00291),(7,.00324),(8,.00257),(9,.00075),(9,-.00037),(8,-.00085),(6,-.00084),(5,-.00073),(4,-.00073),(3,-.00084),(1,-.00086)]
+    verts=[];faces=[];weights=[];uvs=[]
+    for i,(k,offset) in enumerate(profile):
+        for j in range(n):
+            p,u=ray(j,levels[k])
+            z=depths[k][j]
+            if offset<0:z=surface(j,levels[k])
+            phase=2*pi*j/n
+            ripple=(.000211*sin(19*phase-4.13*i/len(profile))+.000164*cos(38*phase+.29*i)) if offset>.001 else 0
+            verts.append(p+u*(z+offset+ripple));weights.append(spine(p.z))
+            next_i=(i+1)%len(profile)
+            faces.append([i*n+j,i*n+(j+1)%n,next_i*n+(j+1)%n,next_i*n+j])
+            top,bot=(levels[k]-.969)/.039,(levels[profile[next_i][0]]-.969)/.039
+            if top==bot:bot+=(.005 if i==0 else -.005)
+            uvs.extend([(j/n,top),((j+1)/n,top),((j+1)/n,bot),(j/n,bot)])
+    ob=garment('Waist sash',verts,faces,weights,uvs,border,False,0.)
+    bm=bmesh.new();bm.from_mesh(ob.data)
+    assert all(e.is_manifold for e in bm.edges)
+    bmesh.ops.recalc_face_normals(bm,faces=bm.faces[:]);bm.to_mesh(ob.data);bm.free()
+    ob.data.update()
+sash()
+
+# A close view sometimes sees the oral wall through the moving lip seam.
+# Model the two anterior arcs inside the actual vestibule. Section positions
+# are fitted to this character in mm. This rig never articulates the jaw.
+def oral_arch():
+    pts=[];faces=[];colours=[]
+    def pigment(s):
+        return tuple(tolin(int(s[i:i+2],16)/255.) for i in (0,2,4))+(1.,)
+    def oval(a): return math.copysign(abs(a)**.621,a)
+    def pt(x,h,d,shade):
+        pts.append((.001*x,-.001*d,.001*h))
+        colours.append(shade)
+    def skin(start,n,m):
+        for j in range(1,m):
+            for i in range(n):
+                a=start+n*(j-1)+i;b=start+n*(j-1)+(i+1)%n
+                faces.append((a,b,b+n,a+n))
+        faces.append(tuple(start+k for k in reversed(range(n))))
+        faces.append(tuple(start+(m-1)*n+k for k in range(n)))
+    for upper in [1,-1]:
+        inc=1 if upper>0 else 0
+        sizes=[0.,8.03,14.62,20.17,24.55] if inc else [0.,6.39,12.48,18.08,22.92]
+        for sign in [1.,-1.]:
+            for k,(lo,hi) in enumerate(zip(sizes,sizes[1:])):
+                c=(lo+hi)*.5
+                start=len(pts)
+                h=1447.12 if inc else 1446.53
+                h+=.134*sign+.048*sign*k+.00097*c*c
+                h+=upper*[.0,.586,.146,.435][k]
+                depth=134.13 if inc else 128.51
+                height=[10.4,9.14,10.33,9.16][k] if inc else 8.36
+                width=(hi-lo)*.5-.046
+                # Rounded incisal edge, labial face, neck buried in the ridge.
+                contour=[(0.,.847,.314),(.041,.986,.427),(.296,1.,.696),(.617,.943,.987),(.9,.842,1.),(1.,.656,.81)]
+                n=14
+                for u,w,m in contour:
+                    tint=pigment(['d6ccae','ded1bb','d9c9ae','d6c6ad','c8b898','ac9379'][int(u*5+.5)] if k!=2 else 'ccbb9f')
+                    for i in range(n):
+                        a=i*(2.*pi/n)
+                        t=oval(cos(a))
+                        x=sign*(c+width*w*t)
+                        y=h+upper*(height*u+(.231+.678*(k==2))*t*t*(1-u))
+                        z=depth-.02035*x*x+.127*sign-.056*k
+                        z-=2.611*m*(1.-oval(sin(a)))+.42*(u-.441)**2*4.+.22*t*t
+                        pt(x,y,z,tint)
+                skin(start,n,len(contour))
+        # A curved gum ridge supports the roots. A narrow strip of gum
+        # remains behind the contact points, out of the direct sky.
+        n=12
+        start=len(pts)
+        for j in range(45):
+            x=(j-22)*1.083
+            lip=sin(abs(x)*.813-.296)*.48
+            depth=(130.77 if inc else 125.61)-.02132*x*x
+            y=(1456.45 if inc else 1440.82)+.00104*x*x+lip
+            for i in range(n):
+                a=i*2.*pi/n
+                pt(x,y+oval(sin(a))*(3.82 if inc else 3.29),depth-1.03+oval(cos(a))*3.82,pigment('924844'))
+        skin(start,n,45)
+    # Low, rounded tongue tip behind the incisor gap, rising towards
+    # a slightly grooved dorsum. The rear and floor stay inside the sac.
+    start=len(pts)
+    n=18
+    for j in range(37):
+        x=(j-18)*1.343
+        shoulder=1.-(abs(x)/24.7)**4
+        taper=shoulder**.43
+        for i in range(n):
+            a=i*2*pi/n
+            depth=92.3+24.7*oval(cos(a))-.0162*x*x
+            depth+=1.1*math.sin(.076*x+.412)-.185*math.cos(.846*x)
+            y=1446.37+8.83*oval(sin(a))*taper
+            y+=1.53*sin(.094*depth-.816)-.694*math.exp(-.142*x*x)
+            pt(x,y,depth,pigment('95413a'))
+    skin(start,n,37)
+    geo=bpy.data.meshes.new('Dental arches')
+    geo.from_pydata(pts,[],faces)
+    geo.update()
+    ob=bpy.data.objects.new('Dental arches',geo)
+    scene.collection.objects.link(ob)
+    bm=bmesh.new()
+    bm.from_mesh(geo)
+    assert all(e.is_manifold for e in bm.edges)
+    bmesh.ops.recalc_face_normals(bm,faces=bm.faces[:])
+    bm.to_mesh(geo);bm.free()
+    geo.update()
+    rgb=geo.color_attributes.new(name='Crown tone',type='FLOAT_COLOR',domain='POINT')
+    rgb.data.foreach_set('color',[v for rgba in colours for v in rgba])
+    dye=mat('Enamel and gums','#ffffff',.384)
+    colour=dye.node_tree.nodes.new('ShaderNodeVertexColor')
+    colour.layer_name=rgb.name
+    colour.location=(-353,-132)
+    dye.node_tree.links.new(colour.outputs['Color'],dye.node_tree.nodes['Principled BSDF'].inputs['Base Color'])
+    put(ob,dye)
+    armature_obj(ob)
+oral_arch()
+
 def scrub(obj):
     for k in list(obj.keys()):
-        if k not in ['dynamic','worldID']:del obj[k]
+        if k not in ['dynamic','worldID','refineProfile','hemUVFaces']:del obj[k]
 def bounds(ob):
     dg=bpy.context.evaluated_depsgraph_get();ev=ob.evaluated_get(dg)
     pts=[ev.matrix_world@v.co for v in ev.data.vertices]
@@ -1449,7 +2149,8 @@ run=Path(__file__).with_name('motion.py')
 if run.is_file():
     exec(compile(run.read_text(encoding='utf8'),str(run),'exec'))
 scene.frame_set(1)
-import runpy
-runpy.run_path(str(Path(__file__).with_name('portable.py')))['save'](dest/'keeper.blend')
-print('SAVED',len(scene.objects),'components',len(rig.data.bones),'bones')
+if not job.get('metadataOnly'):
+    import runpy
+    runpy.run_path(str(Path(__file__).with_name('portable.py')))['save'](dest/'keeper.blend')
+    print('SAVED',len(scene.objects),'components',len(rig.data.bones),'bones')
 

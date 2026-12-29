@@ -1,7 +1,8 @@
 import * as T from 'three'
 import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js'
 import {eachMesh} from './core'
-import {fit,rushHat} from './tailor'
+import {panelPattern} from './ref'
+import {fit,rushHat,fitPilot,pilotStation} from './tailor'
 import type {Context} from './core'
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
 function action(root:T.Object3D,clips:T.AnimationClip[]){
@@ -25,8 +26,10 @@ function skin(root:T.Object3D){
    if(done.has(m))return
    done.add(m)
    if(m.map)m.map.anisotropy=8
-   if(m.name==='Eyes'){m.roughness=.183;m.color.set('#f1f0e7')}
-   const density=({'Soft black':.492,'Warm black':.561,'Dormant silver':.371,'Guard hairs':.179} as Record<string,number>)[m.name]
+   // Keep the actor's authored base-colour factors. Transfer the calibration
+   // of the white-backed eye and hair maps as gains, never as replacements.
+   if(m.name==='Eyes'){m.roughness*=.183/.26;m.color.multiply(new T.Color('#f1f0e7'))}
+   const density=({'Soft black':.492,'Warm black':.561,'Dormant silver':.371,'Guard hairs':.462} as Record<string,number>)[m.name]
    if(density){
      m.side=T.DoubleSide;m.transparent=true;m.opacity=density;m.depthWrite=false;m.forceSinglePass=true;m.roughness=.767
      if(m.name==='Guard hairs')o.castShadow=false
@@ -38,20 +41,23 @@ function skin(root:T.Object3D){
    }
    if(m.name==='Hair'||m.name.startsWith('Eye')&&m.name!=='Eyes'){
      const hair=m.name==='Hair'
-     m.alphaTest=hair?.012:.014;m.opacity=hair?1:m.name==='Eyelashes'?.406:.643
+     m.alphaTest=hair?.012:.014;m.opacity=hair?1:m.name==='Eyelashes'?.55:.167
      m.alphaToCoverage=false;m.transparent=true;m.depthWrite=false;m.side=T.DoubleSide
      // The opaque head provides the depth stop. Blend the fine ends of the
      // cut into its surface before drawing the outer wisps.
-     if(hair)o.renderOrder=-1
-     m.roughness=hair?.681:.794;m.color.set(hair?'#806b60':'#49362f')
+     if(hair){o.renderOrder=-1;const g=o.geometry;if(!g.getAttribute('_nape'))g.setAttribute('_nape',new T.BufferAttribute(new Float32Array(g.getAttribute('position').count).fill(1),1))}
+     if(m.name!=='Eyelashes'){
+       m.roughness*=hair?.681/.62:.794/.62
+       m.color.multiply(new T.Color(hair?'#806b60':'#49362f'))
+     }
+     if(m.name==='Eyebrows'){o.castShadow=false;m.forceSinglePass=true}
      if(m.name==='Eyelashes'){
        // Very fine tapered geometry. No dithered depth writes on the skin.
-       m.forceSinglePass=true;m.color.set('#281814');m.roughness=.73;o.castShadow=false
+       m.forceSinglePass=true;o.castShadow=false
      }
    }
    if(m.name.startsWith('Skin'))m.roughness=.487
-   if(m.name==='Shoes'){m.color.set('#232326');m.roughness=.81}
-   if(m.name==='Storm blue ramie')m.color.set('#375065')
+   if(m.name==='Shoes')m.roughness*=.81/.815
  })
 }
 function aim(bone:T.Object3D,joint:T.Object3D,target:T.Vector3){
@@ -131,11 +137,13 @@ function toolGrip(chain:T.Object3D[],digits:T.Object3D[][],goal:T.Vector3,x:T.Ve
  }
  return {error:maximum,penetration,wrist:wrist.distanceTo(h.getWorldPosition(V()))}
 }
-export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavements:T.Box3[],hidden:(f:T.Frustum,b:T.Box3)=>boolean){
+export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavements:T.Box3[],station:ReturnType<typeof pilotStation>,hidden:(f:T.Frustum,b:T.Box3)=>boolean){
  const model=ctx.actor,stage=ctx.config.geometry.floor
  const actor=model.scene as T.Group
  actor.position.y=stage;actor.userData.dynamic=true
  skin(actor);ctx.scene.add(actor)
+ const dye=new Set<T.Color>()
+ eachMesh(actor,o=>{if(o.material.name==='Storm blue ramie')dye.add(o.material.color)})
  const act=action(actor,model.animations)
  const motion=ctx.motion,bowl=ctx.world.getObjectByName('TeaBowl')!
  const touch=actor.getObjectByName('middle_01_l')!
@@ -181,7 +189,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  // Fit the seated performance to the thwart. Then solve the two arms in the local oar frame.
  pilot.move(20.91)
  const origin=hull.worldToLocal(pilotFeet.getWorldPosition(V()))
- rower.position.add(V(1.416,.532,.114).sub(origin))
+ rower.position.add(V(station.mid.x+.002,station.seat.max.y+.087,station.mid.z-.065).sub(origin))
  rower.updateMatrixWorld(true)
  // The pilot has a dedicated grip pose. A change to the host's lap or tea
  // gesture must not rotate the oarsman's fingers around the shaft.
@@ -190,6 +198,62 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    if(pose)baseRotations[i].fromArray(pose).normalize()
    else baseRotations[i].copy(n.quaternion)
  })
+ // Solve in boat space. First plant both ankles, then use the
+ // deformed outsoles to set their height over the inclined boards.
+ function plant(hq:T.Quaternion){
+   let gap=0
+   for(const [i,[a,e,h]]of legs.entries()){
+      const {foot,tilt}=station.pads[i]
+      const q=tilt.clone().premultiply(hq).multiply(hq.clone().invert()).multiply(h.getWorldQuaternion(new T.Quaternion()))
+      const landing=hull.localToWorld(foot.clone())
+      reach(a,e,h,landing,V(i?-.22:.21,.12,-1).applyQuaternion(hq))
+      h.quaternion.copy(e.getWorldQuaternion(new T.Quaternion()).invert().multiply(q));h.updateMatrixWorld(true)
+      gap=Math.max(gap,h.getWorldPosition(V()).distanceTo(landing))
+   }
+   return gap
+ }
+ const pilotSoles:T.SkinnedMesh[]=[]
+ rower.traverse(o=>{if(o instanceof T.SkinnedMesh&&o.material.name==='Worked sole')pilotSoles.push(o)})
+ if(pilotSoles.length!==1)throw Error('pilot outsole missing')
+ function inspectSeat(){
+   const local=hull.matrixWorld.clone().invert(),p=V(),probe=V()
+   const deck=station.pads.map(v=>({id:v.id,samples:0,touching:0,near:Infinity,margin:Infinity}))
+   const seat=['legr','legl'].map(id=>({id,samples:0,touching:0,near:Infinity}))
+   const bench=station.seat
+   for(const [part,o]of [pilotSoles[0],b('legr') as T.SkinnedMesh,b('legl') as T.SkinnedMesh].entries()){
+      const matrix=local.clone().multiply(o.matrixWorld)
+      for(let j=0;j<o.geometry.attributes.position.count;j++){
+         o.getVertexPosition(j,p).applyMatrix4(matrix)
+         if(!part){
+            const i=p.x>station.mid.x?0:1
+            const {box,toBoard}=station.pads[i],d=deck[i]
+            probe.copy(p).applyMatrix4(toBoard)
+            d.margin=Math.min(d.margin,probe.x-box.min.x,box.max.x-probe.x,probe.z-box.min.z,box.max.z-probe.z)
+            const h=probe.y-box.max.y
+            d.near=Math.min(d.near,h);d.samples++;if(h<.00065)d.touching++
+         }else if(p.x>bench.min.x&&p.x<bench.max.x&&p.z>bench.min.z&&p.z<bench.max.z){
+            const s=seat[part-1],h=p.y-bench.max.y
+            s.near=Math.min(s.near,h);s.samples++;if(h<.00065)s.touching++
+         }
+      }
+   }
+   return {seat,deck}
+ }
+ function standBy(){
+   links.forEach((n,i)=>n.quaternion.copy(baseRotations[i]));rower.updateMatrixWorld(true)
+   plant(hull.getWorldQuaternion(new T.Quaternion()))
+ }
+ for(let pass=0;pass<2;pass++){
+    standBy()
+    for(const [i,d]of inspectSeat().deck.entries()){
+       const pad=station.pads[i]
+       if(d.margin<.003||!d.samples||Math.abs(d.near)>.029)throw Error('pilot foot outside '+d.id+' '+d.margin+' '+d.near)
+       pad.foot.y+=(.00012-d.near)/pad.up.y
+    }
+ }
+ standBy()
+ fitPilot(rower,hull,station.seat.max.y)
+ const seated=inspectSeat()
  const feetPos=[V(),V()],toes=[V(),V()]
  // A palm and five last phalanges on each side. Use the world transforms
  // after animation so the short contact penumbra travels with the pads.
@@ -382,6 +446,13 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
     }
  }
  const patrons:ReturnType<typeof patron>[]=(ctx.config.geometry.patrons||[]).map(patron)
+ // Work on the neutral mesh coordinates. The keeper's cheek and
+ // beard follow his exported six expressions as a single surface.
+ eachMesh(actor,o=>{
+    if(!o.material.name.startsWith('Skin'))return
+    o.geometry.setAttribute('_rest',o.geometry.getAttribute('position'))
+    o.material.userData.portrait=[.172,.129]
+ })
  // Shade the eye in the eyelid's coordinates. The eyeball moves under
  // the lid, so neither iris UVs nor its unposed position can locate it.
  // Each character owns its own material, including cloned visitor rigs.
@@ -774,15 +845,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    links.forEach((n,i)=>n.quaternion.copy(baseRotations[i]))
    rower.updateMatrixWorld(true)
    const hq=hull.getWorldQuaternion(new T.Quaternion())
-   // Heel centre is above the floorboards. Keep the toes inboard even at the extremes of the roll.
-   footGap=0
-   for(const [i,[a,e,h]]of legs.entries()){
-      const q=h.getWorldQuaternion(new T.Quaternion())
-      const landing=hull.localToWorld(V(i?1.297:1.57,i?.169:.185,-.136))
-      reach(a,e,h,landing,V(i?-.22:.21,.12,-1).applyQuaternion(hq))
-      h.quaternion.copy(e.getWorldQuaternion(new T.Quaternion()).invert().multiply(q));h.updateMatrixWorld(true)
-      footGap=Math.max(footGap,h.getWorldPosition(V()).distanceTo(landing))
-   }
+   footGap=plant(hq)
    const catchPoint=scull.localToWorld(V(-.684,0,0))
    const exert=T.MathUtils.clamp(1.-(hull.worldToLocal(catchPoint).z+.49)/.198,0,1)
    const roll=-.124-.559*exert
@@ -931,8 +994,30 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    const samples=new Set([start,end,18.8,18.956,19.114,19.2].filter(t=>t>=start&&t<=end))
    for(let i=Math.ceil(60*start);i<=Math.floor(60*end);i++)samples.add(i/60)
    const times=[...samples].sort((a,b)=>a-b)
+   const drapeShots:{pose:Record<string,number[]>,weights:Record<string,number[]>}[]=[]
+   const supports={seat:seated.seat.map(r=>({...r})),deck:seated.deck.map(r=>({...r}))}
    for(const t of times){
      position(t)
+     const standing=inspectSeat()
+     for(const id of ['seat','deck'] as const){
+        for(const [i,r]of standing[id].entries()){
+           const check=supports[id][i]
+           if(Math.abs(check.near-r.near)>.00002||r.touching<12)throw Error('pilot contact drift '+r.id)
+           check.near=Math.min(check.near,r.near)
+           check.touching=Math.min(check.touching,r.touching)
+        }
+     }
+     // Capture the exact post-IK pose in hull coordinates, before
+     // fitting the working space for spatial triangle comparisons.
+     const pose:Record<string,number[]>={},weights:Record<string,number[]>={}
+     const hInv=hull.matrixWorld.clone().invert()
+     for(const mesh of parts){
+        if(mesh.morphTargetInfluences)weights[mesh.name]=mesh.morphTargetInfluences.slice()
+        for(const [i,bone] of mesh.skeleton.bones.entries()){
+           if(!pose[bone.name])pose[bone.name]=hInv.clone().multiply(bone.matrixWorld).multiply(mesh.skeleton.boneInverses[i]).multiply(mesh.bindMatrix).elements
+        }
+     }
+     drapeShots.push({pose,weights})
      M.copy(scull.matrixWorld).invert().multiply(hand.matrixWorld)
      protectFace(t)
      for(const [name,list] of groups){
@@ -959,7 +1044,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
      sample('hand-rig',wristGap,t)
    }
    for(const a of Object.values(frames))for(let k=0;k<a.length;k++)a[k]=Number(a[k].toFixed(3))
-   return {steps:times.length,times,envelopeVertices,phases,clearance:{sleeveVertices:sleeves.map(a=>a.length),canopyVertices:canopy.length,skinVertices:[head.length,...arms.map(a=>a.length)],method:'support-plane lower bound. Bind-space y > 1.394 m, abs(x) < .126 m vs both forearms/hands (y <= 1.34 m, abs(x) >= .302 m) separately and a .080 m radius oar envelope, x = [-.864,1.566] in oar coordinates. Also compares head vs sleeve mesh beyond abs(x) >= .25 m in bind space, and hat plus woven welt vs each arm and sleeve separately. At discrete poses only.'},units:'mm,s,mm,s',reading:'min / time / max / time. Skinned vertex to shaft by dominant bone. Nominal inner cone and band to hair cap.',frames}
+   return {steps:times.length,times,envelopeVertices,phases,seated:supports,panels:{pattern:panelPattern(rower),shots:drapeShots},clearance:{sleeveVertices:sleeves.map(a=>a.length),canopyVertices:canopy.length,skinVertices:[head.length,...arms.map(a=>a.length)],method:'support-plane lower bound. Bind-space y > 1.394 m, abs(x) < .126 m vs both forearms/hands (y <= 1.34 m, abs(x) >= .302 m) separately and a .080 m radius oar envelope, x = [-.864,1.566] in oar coordinates. Also compares head vs sleeve mesh beyond abs(x) >= .25 m in bind space, and hat plus woven welt vs each arm and sleeve separately. At discrete poses only.'},units:'mm,s,mm,s',reading:'min / time / max / time. Skinned vertex to shaft by dominant bone. Nominal inner cone and band to hair cap.',frames}
  }
  // Sample the transported cloth at rest once per cast. Subsequent poses
  // fade the local occlusion independently as each fingertip withdraws.
@@ -967,7 +1052,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    if(o instanceof T.SkinnedMesh&&o.material.name.startsWith('Skin'))fingerRest(o,[motion.lapTime],false)
  })
  return {tick,contacts,crew,influenceBoxes,lapPoints,pads:padsPos,toes,feet:feetPos,reset(){patrons.forEach(p=>p.clear())},info(){
-    return {pose:segment,t:tNow,visitors:patrons.map(p=>p.info()),root:actor.getObjectByName('pelvis')!.getWorldPosition(V()).toArray(),eyes:face.getWorldPosition(V()).toArray(),
+    return {pose:segment,t:tNow,coatLinear:Array.from(dye,c=>c.toArray()),visitors:patrons.map(p=>p.info()),root:actor.getObjectByName('pelvis')!.getWorldPosition(V()).toArray(),eyes:face.getWorldPosition(V()).toArray(),
      bowl:bowl.position.toArray(),middle:touch.getWorldPosition(V()).toArray(),right:hand.getWorldPosition(V()).toArray(),grip:grip.toArray(),feet:feetPos.map(v=>v.toArray()),
      hatClearance,maxAnkleTrackErrorM:maxGap,rowFingerDistanceM:ferryGap,rowWristErrorM:wristGap,rowFootErrorM:footGap,shaftIntersectionM:penetration,clips:model.animations.map((a:any)=>[a.name,a.duration,a.tracks.length])}
  },dispose(){

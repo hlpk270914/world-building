@@ -23,7 +23,10 @@ node world.mjs review $run --shot hero --hour 16.75 --time 3
 node world.mjs edit $run --exposure 1.11
 node world.mjs review $run --shot hero --hour 16.75 --time 3
 node world.mjs status $run
+node world.mjs space $run
 ```
+
+长片开始前用 `space` 看卷余量和各任务上次登记的占用。用相同版本的短片先试渲，再以 `node world.mjs space $run --seconds 96 --reserve-gib 24` 预估新一整段的母版体积，按实际总时长替换 96。两种推算都不能代替持续检查实际空间。按需求为逐帧写入设置 `--reserve-gib`。预估还应留出编码、浏览器和归档空间。使用台账定位重复文件，严禁按统计量自动删除。
 
 检查 work 中新旧目录及状态文件。仅改灯光时，场景与网格的检查点必须保留。必要时用 `node world.mjs resume $run` 从校验通过的检查点续作。禁止将上个项目的工件、录音、参数或输入带入新作品。
 
@@ -35,3 +38,15 @@ node world.mjs status $run
 - 临水预设运行 `node world.mjs check $run --faults --sequence`。极小 relay 另做 `--faults --manual`。在基准机单独跑 `benchmark $run --only routes` 和 `benchmark $run --only clock`，避开其他重负载。写清帧间隔口径、资源估算、冷启动、实测和未测项。小景性能不代替正式作品复测。
 - 生成本地成品用 `node world.mjs deliver $run --version v1.0.0`，版本号按实际工程指定。先验证离线交互、整片播放、编码与成品文件范围，再判画质。定稿后先跑 `node world.mjs archive $run --dry-run --version v1.0.0`，核对来源、文件、免费硬上限与公开范围。未明确授权时不得进入 `finalize`。
 - 经用户同意并核对后才可用 `node world.mjs finalize $run --approved v1.0.0` 归档并清理。使用 `node world.mjs restore lunar-relay --version v1.0.0` 取回已登记的极小样例，其他作品替换为指定短名和版本。无受信回执的机器必须独立确认完整主提交并传 `--pin`，核对工具版本后再执行取回的工程。详见 `manual/archive.html`。
+
+临水预设还需检查 garment.json 的手腿、腰带、肩领、坐姿与道具结果。静态几何、可编辑动作及实机脚底有不同检查范围。记录插电、使用电池或读数缺失，切换供电时分开报告。工具链升级只在获得公开授权时使用 README 中的 release-kit 流程，不影响已有作品标签与素材分支。
+
+临水样例还需核对动作采样点、每指握持间隙、座面与四肢。新版人像还查唇齿覆盖与相交、骨架下的网格坐标系、UV 和切线。遇到帧率骤降，按时间戳核对慢帧、供电、显卡频率与温度。保留复跑前后的数据，禁止只报最好结果，证据不足不要推断降频原因。实机完整复核会比较主衣料的线性颜色和桨入水、拖痕、落水口三组波源开关。只看事件表无法证明波纹确实写入着色器。修改 Blender 模型时按 README 的 adopt 流程单独登记原创变化，不能把生成器输出悄悄拷回覆盖手修。
+
+临水复拍可执行 `node world.mjs review $run --full --wall -5.7755,2.273,-1.145,2.43,8.773`。检查侧移时同一墙面和投影的稳定性，另看 `reviewDefaults.windPairs` 指定的静物与飘动物。换场景后重新测量目标平面和区域。改动柱、托臂或账簿须复核源导出和优化网格的贴合、曲面和穿线孔。`check --faults` 会在断网浏览器中比较内嵌字体与源字的覆盖像素。若新文字由外部输入或运行时拼码产生，在项目的 `output` 里启用 `fullFont`，并复测字形和网页体积。
+
+
+临水样例改动石阶和落叶后，从排水槽口低机位检查错缝、槽底落差、叶底阴影与邻近五金，同时核对导出前后的检测记录。`check --sequence` 会实际播放时间线，测试期间独占渲染负载，复核 `live.json` 的切点误差和最长帧。任何超限都先保留原始结果，再隔离负载复跑。
+
+
+临水样例还需按实际袖片与肩肘动作检查折痕。复核船夫座板、鞋底和一个完整桨周期的十组接触，检查 Cycles 的 pilotPanels 与实机改裁相符。核对柳枝叶柄同摆，保留逆光及满风实机画面。多镜头预载会影响冷启动，复查首帧耗时与最长切镜间隔。抽样检验的范围见 README。

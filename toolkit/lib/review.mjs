@@ -82,10 +82,215 @@ export async function measure(p,c,capture){
  await p.evaluate(()=>window.__world.reset())
  return {samples,trips}
 }
+// Changing the CPU event log alone does not prove that the GPU received
+// any of the disturbances. Isolate one family of live shader inputs at
+// a time. Replay the untouched frame immediately after each exposure.
+async function checkWaves(p,c,dir){
+ const boat=c.geometry.boat
+ const {impacts}=await import('../view/stroke.mjs')
+ const entry=impacts(boat).filter(e=>e.what==='oar').sort((a,b)=>Math.abs(a.point[0])-Math.abs(b.point[0]))[0]
+ const drip=c.sounds.points.find(x=>x.what==='drip'&&x.outlet)
+ assert(entry&&drip,'missing water contact cues')
+ const [x,,z]=entry.point,[gx,gy,gz]=drip.outlet
+ // Compare the same water patch with only the waves created by hull
+ // motion suppressed. Keep geometry, oar, light, foam from the blade,
+ // contact occlusion, wind and sky at the very same sampled time.
+ const rate=(boat.from-boat.to)/boat.period,mid=boat.from/rate-(boat.offset||0)
+ const patch=[[.538,1.853,boat.z-2.45],[0,.002,boat.z-.186],39]
+ const settings=[
+   ['oar',entry.at+.207,[[x-.984,.574,z-1.355],[x,.041,z],22]],
+   ['cut',entry.at+.462,[[x-1.242,.913,z-1.63],[x-.751,.043,z+.216],31]],
+   ['drip',drip.at+drip.lag+.181,[[gx+.632,.57,gz+1.47],[gx,.027,gz+.56*Math.sqrt(2*gy/9.81)],23]],
+   ['rain',mid+7/rate,patch],
+   ['wake',mid+4/rate,patch],
+   ['wake-mid',mid+8/rate,patch],
+   ['wake-late',mid+12/rate,patch],
+   ['wake-far',mid+19/rate,patch],
+   ['wake-before',mid-16/rate,patch]
+ ]
+ const result=[]
+ for(const [kind,time,camera]of settings){
+    const name=join(dir,'wave-'+kind),base=name+'-on.png',off=name+'-off.png',again=name+'-replay.png'
+    const options={width:c.output.width,height:c.output.height,time,camera,weather:{...c.weather,wet:.86,...(kind==='rain'?{drizzle:.91}:{})},locked:true,manual:true,quality:'high',hour:12,active:true}
+    const a=await snap(p,base,options)
+    assert(a.style.water.sourceBinding,'detached wave uniforms')
+    const frame=await p.evaluate(k=>window.__world.omitWave(k),kind.split('-')[0])
+    write(off,Buffer.from(frame,'base64'))
+    const b=await snap(p,again,options)
+    assert.deepEqual(a.cam,b.cam);assert.equal(a.sim,b.sim)
+    const diff=pixels(base,off),restore=pixels(base,again)
+    const region=[Math.floor(.2*c.output.width),Math.floor(.2*c.output.height),Math.floor(.6*c.output.width),Math.floor(.6*c.output.height)]
+    const local=pixels(base,off,region)
+    if(!kind.includes('-'))assert(local.max>=8&&local.channelShareOver2>1e-5,'no visible water response for '+kind)
+    assert(restore.max<=2&&restore.mae<.003,'wave control failed to restore')
+    result.push({kind,sim:a.sim,options,diff,region,local,restore,source:sha(base),control:sha(off),replay:sha(again)})
+ }
+ const near=result.find(r=>r.kind==='wake'),far=result.find(r=>r.kind==='wake-far')
+ assert.deepEqual(near.options.camera,far.options.camera)
+ assert(far.local.mae<.25*near.local.mae,'stern wake persists after passage')
+ assert(result.find(r=>r.kind==='wake-before').local.mae<.01,'hull disturbance ahead of bow')
+ return result
+}
+async function checkInfusion(p,c,dir,tea,clip){
+ // The pose, sloshing, lighting, camera and replay must agree on direct
+ // seeks. Probe the moving surface itself, not only the rigid bowl.
+ const frames=[]
+ const probe=async(key,time,hour)=>{
+    const u=Math.round(time*60)*clip.fps/60,j=Math.floor(u)
+    const from=clip.bowl[j][0],to=clip.bowl[j+1][0]
+    const point=from.map((x,k)=>x+(to[k]-x)*(u-j))
+    point[1]+=c.geometry.floor
+    const target=point.map((x,k)=>k===1?x+.036:x)
+    const vector=hour===12?[.39,.746,.676]:[.138,.39,.862]
+    const eye=target.map((x,k)=>x+1.56*vector[k]/Math.hypot(...vector))
+    const path=join(dir,'bowl-'+key+'.png')
+    const options={width:c.output.width,height:c.output.height,time,camera:[eye,target,hour===12?7.78:6.27],hour,locked:true,manual:true,active:true,quality:'high',weather:c.weather}
+    const z=await snap(p,path,options),a=z.style.infusion
+    assert(Math.hypot(...point.map((x,k)=>x-z.style.people.bowl[k]))<.00005,'served bowl did not follow motion')
+    assert(a?.beads===3&&a.count>=500&&a.low>0&&a.high>a.low&&a.freeboard>.001,'check cup contents')
+    const result={key,options,sim:z.sim,sha:sha(path),centre:point,liquid:a}
+    frames.push(result)
+    return result
+ }
+ const rest=await probe('rest',Math.max(0,tea.raise[0]-.21),12)
+ const peak=rest.liquid.peakAt
+ const moving=await probe('rise',peak,12)
+ const lamp=await probe('lamp',peak,20.5)
+ const settled=await probe('settled',Math.min(clip.seconds-.1,tea.land[1]+3.37),12)
+ const again=await probe('return',peak,12)
+ assert(rest.liquid.peak>.001&&Math.hypot(...moving.liquid.tilt)>.90*rest.liquid.peak,'tea did not follow hand acceleration')
+ assert(Math.hypot(...rest.liquid.tilt)<.001&&Math.hypot(...settled.liquid.tilt)<.001,'liquid failed to settle')
+ assert.deepEqual(moving.liquid,lamp.liquid,'clock altered liquid motion')
+ assert.deepEqual(moving.liquid,again.liquid,'non-repeatable slosh')
+ const replay=pixels(join(dir,'bowl-rise.png'),join(dir,'bowl-return.png'))
+ assert(replay.mae<.003&&replay.max<=2,'cup frame did not replay')
+ return {units:'metres, seconds, surface slopes along x and z',frames,replay}
+}
+// Translate parallel to a wall facing +Z. The selected plane moves by an
+// integral number of source pixels. Read the compensating rectangle in GL.
+// Occluders, view-dependent lobes and parallax are deliberately left intact.
+export function wallSpec(arg){
+ if(arg===undefined)return
+ const parts=arg.split(',').map(s=>s.trim())
+ assert(parts.length>=4&&parts.length<=6&&parts.every(v=>/^-?(?:\d+|\d*\.\d+)$/.test(v)&&Number.isFinite(+v)),'wall expects x,y,z,range[,range,range] in metres')
+ const [x,y,z,...ranges]=parts.map(Number)
+ assert(ranges.every(d=>d>=.47&&d<=35)&&new Set(ranges).size===ranges.length,'provide distinct distances from 0.47 to 35 metres')
+ return {centre:[x,y,z],ranges}
+}
+export function wallDelta(a,b,peak){
+ assert(a.length%4===0&&a.length>0,'expected RGBA data')
+ assert.equal(a.length,b.length)
+ assert.equal(peak.length*4,a.length*3)
+ let sum=0,sq=0,max=0,ge2=0,gt5=0,gt15=0
+ for(let i=0,j=0;i<a.length;i+=4,j+=3){
+    let v=0
+    for(let k=0;k<3;k++){
+       const d=Math.abs(a[i+k]-b[i+k])
+       sum+=d;sq+=d*d;v=Math.max(v,d)
+       peak[j+k]=Math.max(peak[j+k],d)
+    }
+    if(v>=2)ge2++
+    if(v>5)gt5++
+    if(v>15)gt15++
+    max=Math.max(max,v)
+ }
+ return {sum,sq,max,ge2,gt5,gt15}
+}
+async function wallRun(p,c,d,opts,spec){
+ const [x,y,z]=spec.centre
+ const count=26,width=320,height=764,metresPerPixel=.00108,shift=3
+ const time=Number(opts.time??Math.min(13,c.output.seconds)),hour=Number(opts.hour??(c.diurnal?16.75:c.clock.startHour))
+ const cases=[]
+ // The high-quality noon control and both quality levels at the requested
+ // hour stay separate. Never combine passes at different ranges.
+ for(const [k,distance]of spec.ranges.entries()){
+   const fov=2*Math.atan(540*metresPerPixel/distance)*180/Math.PI
+   const settings=[['high',hour],['performance',hour]]
+   if(k===0&&c.diurnal&&hour!==12)settings.unshift(['high',12])
+   for(const [quality,localHour]of settings){
+     const options={quality,hour:localHour,weather:c.weather,time,width:1920,height:1080,locked:true,active:true}
+     const label='wall-'+String(cases.length)+'-'
+     await p.evaluate(()=>window.__world.reset())
+     const camera=[[x,y,z+distance],spec.centre,fov]
+     const context=label+'context.png'
+     const start=await snap(p,join(d,context),{...options,camera})
+     assert.deepEqual(start.canvas,[1920,1080])
+     let last
+     const frames=[],peak=Buffer.alloc(width*height*3),images=[context]
+     for(let i=0;i<count;i++){
+       const offset=i*shift,at=x+offset*metresPerPixel
+       const view={...options,camera:[[at,y,z+distance],[at,y,z],fov]}
+       const encoded=await p.evaluate(({view,width,height,offset})=>{
+          const gl=document.querySelector('canvas[aria-label]').getContext('webgl2')
+          const s=window.__world.set(view)
+          if(window.__failure||s.canvas[0]!==1920||s.canvas[1]!==1080||gl.getParameter(gl.FRAMEBUFFER_BINDING)!==null)throw Error('wrong target')
+          const buf=new Uint8Array(width*height*4)
+          gl.readPixels(960-width/2-offset,540-height/2,width,height,gl.RGBA,gl.UNSIGNED_BYTE,buf)
+          if(gl.getError())throw Error('wall readback failed')
+          const parts=[]
+          for(let i=0;i<buf.length;i+=0x8000)parts.push(String.fromCharCode(...buf.subarray(i,i+0x8000)))
+          return btoa(parts.join(''))
+       },{view,width,height,offset})
+       const a=Buffer.from(encoded,'base64')
+       assert.equal(a.length,width*height*4)
+       assert.equal(a[3],255,'opaque wall target required')
+       if(i===0||i===count-1){
+         const file=label+i+'.png'
+         await sharp(a,{raw:{width,height,channels:4}}).flip().removeAlpha().png().toFile(join(d,file))
+         images.push(file)
+       }
+       if(last)frames.push(wallDelta(last,a,peak))
+       last=a
+     }
+     const suffix=label+'peak.png'
+     await sharp(peak,{raw:{width,height,channels:3}}).flip().png().toFile(join(d,suffix))
+     images.push(suffix)
+     const total={sum:0,sq:0,max:0,ge2:0,gt5:0,gt15:0}
+     for(const item of frames)for(const k in total)total[k]=k==='max'?Math.max(total[k],item[k]):total[k]+item[k]
+     const N=frames.length*width*height
+     cases.push({distance,camera,options,frames,total:{...total,N,mae:total.sum/(3*N),rms:Math.sqrt(total.sq/(3*N))},images:Object.fromEntries(images.map(name=>[name,sha(join(d,name))]))})
+   }
+ }
+ await p.evaluate(()=>window.__world.reset())
+ return {...spec,metresPerPixel,count,width,height,shift,method:'-Z view, +X travel. Adjacent-frame RGB absolute and squared sums, maxima, pixel counts by maximum channel. No gamma transform, blur or resampling. PNG peak stores unscaled per-channel maximum. Includes occlusion and specular motion. Inspect context before interpreting.',cases}
+}
+// A pair of fixed weather states can catch accidental shader motion on a
+// solid part. Choose project ROIs for both motion and stationary controls.
+async function windRun(p,c,d,settings){
+ const tests=[]
+ for(const {id,camera,time,hour,roi,min,max} of settings){
+   const names=[],frames=[],proof=[]
+   const [left,top,width,height]=roi
+   for(const wind of [0,1]){
+     await p.evaluate(()=>{window.__world.stop();window.__world.reset()})
+     const weather={...c.weather,wind,drizzle:0}
+     const label='wind-'+wind+'-'+id+'.png'
+     const path=join(d,label)
+     assert(!exists(path),'duplicate wind image')
+     const s=await snap(p,path,{weather,width:1920,height:1080,quality:'high',camera,time,hour,locked:true,active:true})
+     assert.deepEqual(s.canvas,[1920,1080])
+     assert.equal(s.weather.wind,wind)
+     const {wind:actual,...rest}=s.weather
+     proof.push({camera:s.cam,time:s.sim,seed:s.seed,hour:s.hour,quality:s.quality,weather:rest})
+     names.push([label,sha(path)])
+     frames.push(await sharp(path).extract({left,top,width,height}).ensureAlpha().raw().toBuffer())
+   }
+   assert.deepEqual(proof[0],proof[1])
+   const N=width*height
+   assert(frames.every(b=>b.length===4*N))
+   const total=wallDelta(frames[0],frames[1],Buffer.alloc(3*N))
+   const ratio=total.gt5/N
+   tests.push({id,roi,...proof[0],images:Object.fromEntries(names),N,total,ratio,min,max})
+   assert(ratio>=min&&ratio<=max,'unexpected response to wind in '+id+' '+JSON.stringify({min,max,N,total}))
+ }
+ await p.evaluate(()=>window.__world.reset())
+ return tests
+}
 export async function review(j,opts={}){
+ const wall=wallSpec(opts.wall)
  const index=await build(j),c=getProject(j)
  const shots=opts.shot?[opts.shot]:Object.keys(c.cameras)
- const preset={world:sha(index),code:adapter(),library:sha(join(kit,'lib/connections.mjs')),browser:sha(join(kit,'lib/browser.mjs')),stills:!!opts.stills,gray:!!opts.gray,shots,hour:opts.hour,time:opts.time,full:!!opts.full,cycles:!!opts.cycles}
+ const preset={wall,world:sha(index),code:adapter(),garment:sha(join(kit,'lib/garment.mjs')),library:sha(join(kit,'lib/connections.mjs')),browser:sha(join(kit,'lib/browser.mjs')),stills:!!opts.stills,gray:!!opts.gray,shots,hour:opts.hour,time:opts.time,full:!!opts.full,cycles:!!opts.cycles}
  const name=(opts.gray?'gray-':'')+'review'+(opts.shot?'-'+safeName(opts.shot).toLowerCase():'')
  const production=await stage(j,name,preset,async dir=>{
    const views={},summary={}
@@ -98,6 +303,16 @@ export async function review(j,opts={}){
        views[name]={camera:s.cam,frame:s.sim,hash:sha(file),calls:s.calls,triangles:s.triangles,style:s.style}
      }
      for(const id of shots)await capture(id,fixed(c,id,opts))
+     if(!opts.gray&&c.style==='quay'&&c.cast){
+       const {makeIO}=await import('./gltf.mjs')
+       const skin=await makeIO().read(join(stepDir(j,'skin'),'world.glb'))
+       const cloth=skin.getRoot().listMaterials().find(m=>m.getName()==='Storm blue ramie')
+       assert(cloth,'missing main costume')
+       const source=cloth.getBaseColorFactor().slice(0,3)
+       const displayed=views[shots[0]].style.people.coatLinear
+       assert(displayed?.length&&displayed.every(rgb=>rgb.length===3&&rgb.every((v,k)=>Math.abs(v-source[k])<1e-6)),'viewer replaced authored costume colour')
+       summary.costume={source,displayed}
+     }
      if(opts.full){
        for(const h of (c.diurnal?hours:[12]))await capture('clock-'+label(h),fixed(c,'hero',{hour:h,time:13}))
        if(c.diurnal){
@@ -139,8 +354,12 @@ export async function review(j,opts={}){
        if(c.style==='quay'&&!opts.gray){
           if(c.geometry.bankTrees&&j.data.createdWith?.style==='quay'){
              const {gardenCheck}=await import('./connections.mjs')
-             const data=await p.evaluate(()=>window.__world.reference().meshes.filter(m=>m.name==='Bark'||m.name==='Willow foliage'||m.name==='Stone fern').map(({name,index,position,transform})=>({name,index,position,transform})))
-             summary.trees=await gardenCheck(join(stepDir(j,'geometry'),'world.glb'),data,c.geometry.bankTrees.length)
+             const data=await p.evaluate(()=>window.__world.reference(true).meshes.filter(m=>m.name==='Bark'||m.name==='Willow foliage'||m.name==='Stone fern').map(({name,index,position,transform,twig,uv})=>({name,index,position,transform,twig,uv})))
+             summary.trees=await gardenCheck(join(stepDir(j,'geometry'),'world.glb'),data,c.geometry.bankTrees)
+             const litter=views[shots[0]].style.litter
+             const count=summary.trees.fallen
+             assert(count>0&&litter?.specimens===count&&litter.tiles>0&&litter.tiles<=176&&litter.covered>0&&litter.active>0,'missing leaf contact mask')
+             summary.litter=litter
           }
           // Hold illumination, time, and camera static. Isolate the two
           // controls, so a change in sunlight cannot stand in for patina.
@@ -186,6 +405,7 @@ export async function review(j,opts={}){
                summary.transitions.push({hour:h,frames,pair})
              }
           }
+          if(!opts.gray&&j.data.createdWith?.style==='quay')summary.localWaves=await checkWaves(p,c,dir)
           const {sit,tea,rise}=obj(join(j.project,'choreography.json'))
           const restTimes=[[sit[1],tea.reach[0]],[tea.release[1],rise[0]]].flatMap(([a,b])=>[.08,.34,.61,.96].map(k=>Math.round((a+k*(b-a))*60)/60))
           summary.contacts=await p.evaluate(t=>window.__world.contacts(t),restTimes)
@@ -202,6 +422,7 @@ export async function review(j,opts={}){
              assert(Number.isFinite(record.worst)&&Number.isFinite(record.widest)&&record.worst>=-1.5&&record.widest<=1.5,'actor contact regression')
           }
           const soles=summary.contacts.soles,dance=obj(join(stepDir(j,'performer'),'motion.json'))
+          if(j.data.createdWith?.style==='quay')summary.infusion=await checkInfusion(p,c,dir,tea,dance)
           const look=summary.contacts.gaze
           if(dance.attention?.times?.length){
              assert(look&&look.hz===60&&look.trials.length===dance.attention.times.length,'incomplete eye targeting samples')
@@ -240,6 +461,9 @@ export async function review(j,opts={}){
              return {...p,cue,delaySeconds}
           })
           const pilot=summary.contacts.pilot
+          const {pilotDrape}=await import('./garment.mjs')
+          pilot.cloth=await pilotDrape(join(stepDir(j,'skin'),'world.glb'),pilot)
+          delete pilot.panels
           assert(pilot.times?.length===pilot.steps&&pilot.times.every((t,i,a)=>i===0||t>a[i-1]&&t-a[i-1]<=1/60+1e-8),'oar sampling gap')
           assert(Math.abs(pilot.times.at(-1)-pilot.times[0]-c.geometry.boat.oarCycle)<1e-7,'short oar cycle')
           const domains=pilot.clearance
@@ -295,6 +519,8 @@ return trials})
        }
      }
      summary.memory=await p.evaluate(()=>window.__world.memory())
+     if(opts.full&&!opts.gray&&c.reviewDefaults?.windPairs?.length)summary.wind=await windRun(p,c,dir,c.reviewDefaults.windPairs)
+     if(wall)summary.wall=await wallRun(p,c,dir,opts,wall)
    },{gray:!!opts.gray}))
    if(opts.gray){
       const neutral={frames:0,pixels:0,maxSpread:0}
@@ -312,6 +538,8 @@ return trials})
    }
    json(join(dir,'index.json'),{views,summary})
    const outputs=[join(dir,'index.json'),...Object.keys(views).map(n=>join(dir,n+'.png'))]
+   for(const item of summary.wall?.cases||[])for(const image of Object.keys(item.images))outputs.push(join(dir,image))
+   for(const item of summary.wind||[])for(const image of Object.keys(item.images))outputs.push(join(dir,image))
    if(summary.gimbals)outputs.push(join(dir,'sweep.json'))
    return {outputs,report:{views:Object.keys(views).length,device:summary.driver.initial.gpu,coldMs:summary.driver.coldMs,triangles:summary.driver.initial.triangles}}
  })
@@ -558,7 +786,7 @@ export async function validateDelivery(j,base,dir,c,full=true){
 export async function deliver(j,opts={}){
  const c=getProject(j),ver=version(opts.version||'v1.0.0')
  const index=await build(j)
- const result=await movie(j,index,{'interrupt-after':opts['interrupt-after']})
+ const result=await movie(j,index,{'interrupt-after':opts['interrupt-after'],'reserve-gib':opts['reserve-gib']})
  const key={image:sha(index),video:sha(result.path),ver,code:adapter(),cover:c.cover||null}
  const candidate=await stage(j,'delivery',key,async dir=>{
    const base=mkdir(join(dir,'output'))

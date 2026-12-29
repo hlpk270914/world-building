@@ -1,9 +1,35 @@
 import * as T from 'three'
 import {eachMesh} from './core'
 import type {Context} from './core'
+// Copy only the edited pilot panels. The original high-resolution
+// Blender mesh receives the corresponding rest offsets before posing.
+export function panelPattern(person:T.Object3D){
+ const parts:Record<string,any>={}
+ function pack(a:ArrayBufferView){
+    const bytes=new Uint8Array(a.buffer,a.byteOffset,a.byteLength)
+    if((bytes as any).toBase64)return (bytes as any).toBase64()
+    let s=''
+    for(let i=0;i<bytes.length;i+=4096)s+=String.fromCharCode(...bytes.subarray(i,i+4096))
+    return btoa(s)
+ }
+ eachMesh(person,o=>{
+   if(!(o instanceof T.SkinnedMesh))return
+   const g=o.geometry,old=g.userData.pattern as T.BufferAttribute|undefined
+   if(!old)return
+   const original=new Float32Array(old.count*3)
+   for(let i=0;i<old.count;i++){
+     original[3*i]=old.getX(i);original[3*i+1]=old.getY(i);original[3*i+2]=old.getZ(i)
+   }
+   parts[o.name]={original:pack(original),positions:pack(g.getAttribute('position').array),
+     index:pack(g.getAttribute('skinIndex').array),weights:pack(g.getAttribute('skinWeight').array),
+     bones:o.skeleton.bones.map(b=>b.name)}
+ })
+ return parts
+}
+
 // Pass editable sources, not a screenshot, to the offline reference renderer.
 // Matrices, authored art (only pre-lighting textures) and the seed-grown meshes.
-export function synchronize(ctx:Context){
+export function synchronize(ctx:Context,shoots=false){
  const {world,scene,cam,renderer}=ctx
  scene.updateMatrixWorld(true)
  const moving:any={},lights:any[]=[],paint:any={},meshes:any[]=[],pilot:any={}
@@ -39,7 +65,8 @@ export function synchronize(ctx:Context){
     }
     if(!['Bark','Willow foliage','Stone fern','Lake leaves','Rush hat','Hat welt'].includes(name))return
     const g=o.geometry,pos=g.getAttribute('position'),index=g.index
-    meshes.push({name,transform:o.matrixWorld.elements,position:encode(pos.array),index:index?encode(new Uint32Array(index.array)):null,
+    const twig=shoots&&g.getAttribute('_twig')
+    meshes.push({name,...(twig?{twig:encode(twig.array),uv:encode(g.getAttribute('uv').array)}:{}),transform:o.matrixWorld.elements,position:encode(pos.array),index:index?encode(new Uint32Array(index.array)):null,
       colors:g.getAttribute('color')?encode(g.getAttribute('color').array):null,defaultColor:m.color.toArray()})
  })
  const background:any[]=[]
@@ -63,7 +90,10 @@ export function synchronize(ctx:Context){
        data.pose[bone.name]=inverse.clone().multiply(bone.matrixWorld).multiply(o.skeleton.boneInverses[i]).multiply(o.bindMatrix).elements
      }
    })
-   if(person.name==='Pilot')Object.assign(pilot,data.pose)
+   if(person.name==='Pilot'){
+     Object.assign(pilot,data.pose)
+     if(!shoots)data.pattern=panelPattern(person)
+   }
    background.push(data)
  }
  const hemi={sky:ctx.hemi.color.toArray(),ground:ctx.hemi.groundColor.toArray(),strength:ctx.hemi.intensity}

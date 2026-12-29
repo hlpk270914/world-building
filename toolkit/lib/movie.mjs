@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import sharp from 'sharp'
 import path from 'node:path'
-import {join,read,obj,sha,sig,rel,exists,json,write,copy,workspace,claim,checkpoint,stepDir,executable,command,toolEnvironment,logged,stage,kit,now} from './job.mjs'
+import {join,read,obj,sha,hash,sig,rel,exists,json,write,copy,workspace,claim,checkpoint,stepDir,executable,command,toolEnvironment,logged,stage,kit,now} from './job.mjs'
 import {events,soundtrack,rate} from '../view/foley.mjs'
 import {launch,driver,snap,pixels} from './browser.mjs'
 import {getProject} from './project.mjs'
@@ -12,49 +13,158 @@ export function projectPose(c,t){
  const hour=c.clock.startHour+(c.clock.lock?0:t*c.clock.multiplier*24/c.clock.secondsPerDay)
  return {width:c.output.width,height:c.output.height,quality:'high',hour,locked:true,time:t,tour:t,active:true}
 }
-async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0}){
+// Chromium emits lossless canvas PNGs. Repack RGB only when the
+// alpha plane is redundant. Never substitute a larger or different image.
+export async function compactPNG(image){
+ if(image[24]!==8||image[25]!==6)return image
+ const source=()=>sharp(image,{ignoreIcc:true})
+ const packed=await source().removeAlpha().png({adaptiveFiltering:true,compressionLevel:3}).toBuffer()
+ if(packed.length>=image.length)return image
+ const rgba=p=>p.ensureAlpha().raw().toBuffer()
+ const raw=await rgba(source())
+ return raw.equals(await rgba(sharp(packed,{ignoreIcc:true})))?packed:image
+}
+const chunk=24
+const pageFile=(d,start)=>join(d,'poses-'+String(start).padStart(6,'0')+'.json')
+const pageStart=i=>i-i%chunk
+const available=d=>{
+ const x=fs.statfsSync(d,{bigint:true})
+ return Number(x.bavail*x.bsize)
+}
+// A long take can carry hundreds of megabytes of per-frame pose data.
+// Only rewrite the active page and a small digest table. The precise
+// camera, animation state and hash remain individually recoverable.
+export function readFrameIndex(d){
+ const meta=obj(join(d,'frames.json'))
+ if(meta.schema===1)return meta
+ assert.equal(meta.schema,2)
+ const frames={}
+ for(const [base,digest]of Object.entries(meta.pages)){
+   const offset=Number(base)
+   assert(Number.isSafeInteger(offset)&&offset>=0&&offset<meta.total&&pageStart(offset)===offset)
+   const p=pageFile(d,offset)
+   assert.equal(sha(p),digest,'damaged pose page '+base)
+   Object.assign(frames,obj(p))
+ }
+ assert.equal(Object.keys(frames).length,meta.ready)
+ return {...meta,frames}
+}
+async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserveGiB}){
  const c=getProject(j),poses=[],times=[]
  const part=join(d,'frames.json')
- let state={schema:1,frames:{},index:sha(h),width,height,fps,skip,total:frames}
+ const recipe={index:sha(h),width,height,fps,skip,total:frames}
+ const storage={storedBytes:0,canvasBytes:0,smaller:0}
+ const state={schema:2,...recipe,chunk,pages:{},ready:0,storage}
+ const reserve=reserveGiB??c.output.reserveGiB??0
+ assert(Number.isFinite(reserve*2**30)&&Number.isFinite(reserve)&&reserve>=0,'invalid output.reserveGiB')
+ let prior,manifestChanged=false
  if(exists(part)){
-  const prior=obj(part)
-  for(const k of ['index','width','height','fps','skip','total'])assert.equal(prior[k],state[k],'frame recipe mismatch')
-  state=prior
+   if(j.changes.includes(rel(j.dir,part)))manifestChanged=true
+   else{
+     prior=obj(part)
+     assert(prior.schema===1||prior.schema===2&&prior.chunk===chunk,'unknown frame recipe')
+     for(const [k,v] of Object.entries(recipe))assert.equal(prior[k],v,'frame recipe mismatch')
+   }
  }
- let reused=0,rendered=0,repair=[],info
- const missing=[]
- for(let i=0;i<frames;i++){
-   const f=frame(d,i),ok=state.frames[i]
-   if(ok&&exists(f)&&sha(f)===ok.hash){poses[i]=ok.pose;reused++}
-   else{missing.push(i);if(ok)repair.push(i)}
+ let reused=0,rendered=0,repair=[],info,warned=false
+ const badPages=[],batches=[]
+ function accept(i,key){
+   const {hour,cam}=key.pose
+   poses[i]={hour,cam}
+   storage.storedBytes+=key.bytes
+   storage.canvasBytes+=key.sourceBytes
+   if(key.bytes<key.sourceBytes)storage.smaller++
+   state.ready++
  }
- if(missing.length)await launch(d,browser=>driver(browser,h,async (p,meta)=>{
-   info=meta
-   // Seek to each requested output timestamp. No skipped frame advances a hidden timer.
-   for(const i of missing){
-     const file=frame(d,i),t=i*skip/fps
-     const start=performance.now()
-     const payload={...projectPose(c,t),width,height}
-     const response=await p.evaluate(o=>{
-       const a=window.__world,s=a.set(o)
-       if(window.__failure)throw Error(window.__failure)
-       return {pose:{hour:s.hour,cam:s.cam,sim:s.sim,photo:s.photo,style:s.style},b64:a.capture(false)}
-     },payload)
-     const image=Buffer.from(response.b64,'base64')
-     assert.equal(image.readUInt32BE(16),width)
-     assert.equal(image.readUInt32BE(20),height)
-     write(file,image)
-     poses[i]=response.pose;state.frames[i]={hash:sha(file),pose:response.pose}
-     times.push(performance.now()-start);rendered++
-     if(rendered%24===0||i===frames-1||rendered===interrupt){
-       json(part,state);console.log('frames '+(rendered+reused)+'/'+frames)
-       // The browser holds exclusive cache handles. The independent frame ledger is atomic.
+ for(let start=0;start<frames;start+=chunk){
+   const p=pageFile(d,start),digest=prior?.pages?.[start]
+   const valid=digest&&exists(p)&&sha(p)===digest
+   if(digest&&!valid)badPages.push(start)
+   if(valid)state.pages[start]=digest
+   const data=valid?obj(p):prior?.schema===1?prior.frames:{}
+   const keep={},missing=[]
+   for(let i=start;i<Math.min(frames,start+chunk);i++){
+     const f=frame(d,i),key=data[i]
+     if(key&&exists(f)&&sha(f)===key.hash){
+       const bytes=fs.statSync(f).size
+       keep[i]={...key,bytes,sourceBytes:key.sourceBytes??bytes}
+       accept(i,keep[i]);reused++
+     }else{
+       missing.push(i)
+       if(key||digest&&!valid||manifestChanged&&exists(f))repair.push(i)
      }
-     if(interrupt&&rendered===interrupt)throw Error('requested interruption with verified frame ledger')
+   }
+   if(missing.length)batches.push({start,keep,missing})
+   // The summary can be read after any completed batch, including an
+   // interruption midway through repairs of several disjoint pages.
+   if(Object.keys(keep).length&&(!valid||Object.keys(data).length!==Object.keys(keep).length)){
+     write(p,JSON.stringify(keep));state.pages[start]=sha(p)
+   }else if(!Object.keys(keep).length)delete state.pages[start]
+ }
+ function saveBatch(start,keep){
+   const file=pageFile(d,start)
+   write(file,JSON.stringify(keep))
+   state.pages[start]=sha(file)
+   json(part,state)
+   const remaining=frames-state.ready,free=available(d)
+   const estimate=state.ready?Math.ceil(remaining*storage.storedBytes/state.ready):null
+   if(!warned&&estimate!=null&&free<estimate+reserve*2**30){
+     warned=true
+     console.warn('Current mean PNG size projects '+estimate+' more bytes for frames alone. Free '+free+'.')
+   }
+   console.log('frames '+state.ready+'/'+frames+' · stored '+storage.storedBytes+' B · free '+free+' B')
+ }
+ if(batches.length)await launch(d,browser=>driver(browser,h,async (p,meta)=>{
+   info=meta
+   for(const {start,keep,missing} of batches){
+     let pending
+     // At most one outstanding repack while the next frame is captured.
+     const commit=async()=>{
+       const {i,pose,sourceBytes,packed,error}=await pending
+       pending=null
+       if(error)throw error
+       if(available(d)<packed.length+Math.ceil(reserve*2**30))
+         throw Error('Insufficient space for frame '+i+' with frame reserve GiB='+reserve+'. Keep the checkpoint and resume.')
+       write(frame(d,i),packed)
+       const key={hash:hash(packed),bytes:packed.length,sourceBytes,pose}
+       keep[i]=key;accept(i,key);rendered++
+     }
+     try{
+       for(const i of missing){
+         const t=i*skip/fps,begin=performance.now()
+         const response=await p.evaluate(o=>{
+           const a=window.__world,s=a.set(o)
+           if(window.__failure)throw Error(window.__failure)
+           return {pose:{hour:s.hour,cam:s.cam,sim:s.sim,photo:s.photo,style:s.style},b64:a.capture(false)}
+         },{...projectPose(c,t),width,height})
+         const image=Buffer.from(response.b64,'base64')
+         assert.equal(image.readUInt32BE(16),width)
+         assert.equal(image.readUInt32BE(20),height)
+         times.push(performance.now()-begin)
+         if(pending)await commit()
+         const sourceBytes=image.length,pose=response.pose
+         pending=compactPNG(image).then(packed=>({i,pose,sourceBytes,packed}),error=>({error}))
+         if(interrupt&&rendered+1===interrupt){
+           await commit()
+           throw Error('requested interruption with verified frame ledger')
+         }
+       }
+       if(pending)await commit()
+     }finally{
+       saveBatch(start,keep)
+     }
    }
  }))
+ assert.equal(state.ready,frames)
+ // Before encoding, reject any stale writes or changes to a resumed frame.
+ for(let start=0;start<frames;start+=chunk){
+   const p=pageFile(d,start)
+   assert.equal(sha(p),state.pages[start])
+   const page=obj(p)
+   for(let i=start;i<Math.min(frames,start+chunk);i++)assert.equal(sha(frame(d,i)),page[i].hash,'changed frame '+i)
+ }
  json(part,state)
- return {poses,times,rendered,reused,repair,info}
+ return {poses,times,rendered,reused,repair,info,storage,badPages,manifestChanged,frameHash:sig(state.pages)}
 }
 export function probe(f,expected={}){
  const info=JSON.parse(command(executable('ffprobe'),['-v','error','-count_frames','-show_streams','-show_format','-of','json',f]))
@@ -92,7 +202,7 @@ export async function movie(j,h,options={}){
  assert(count>0&&count<=seconds*fps&&Number.isInteger(fps/skip))
  const w=preview?960:width,ht=preview?540:height,fr=fps/skip
  const image=sha(h),name=preview?'animatic':count===seconds*fps?'movie':'sample-movie'
- const inputs={image,count,w,ht,fr,code:code(),quality:'high',codec:'libx264 CRF15 medium + native AAC 192k'}
+ const inputs={image,count,w,ht,fr,code:code(),packages:sha(join(kit,'package-lock.json')),quality:'high',codec:'libx264 CRF15 medium + native AAC 192k'}
  const digest=sig({image,count,w,ht,fr,frameAPI:projectPose.toString()})
  const result=await stage(j,name,inputs,async run=>{
    const start=performance.now()
@@ -101,7 +211,7 @@ export async function movie(j,h,options={}){
    const d=prev?j.at(prev):workspace(j,'frames')
    claim(j,d);j.data.frameLedgers[digest]=rel(j.dir,d);j.save()
    const interrupt=Number(options['interrupt-after']||0)
-   const seq=await sequence(j,h,d,{frames:count,width:w,height:ht,fps,skip,interrupt})
+   const seq=await sequence(j,h,d,{frames:count,width:w,height:ht,fps,skip,interrupt,reserveGiB:options['reserve-gib']!=null?Number(options['reserve-gib']):undefined})
    const ch=stepDir(j,'scene')
    const motion=c.cast?obj(join(stepDir(j,'performer'),'motion.json')):null
    const story=obj(join(j.project,'story.json'))
@@ -124,7 +234,7 @@ export async function movie(j,h,options={}){
    }
    const {poses,times,rendered,reused,repair,info}=seq
    const meta={media,elapsedSeconds:(performance.now()-start)/1000,rendered,reused,repair,renderMs:times.reduce((a,b)=>a+b,0),
-    pcmPeak:audio.peak,pcmRMS:audio.rms,cues:audio.events,checks,frameLedger:rel(j.dir,d),driver:info,rawFrameSHA:sig(obj(join(d,'frames.json')).frames),
+    pcmPeak:audio.peak,pcmRMS:audio.rms,cues:audio.events,checks,frameLedger:rel(j.dir,d),driver:info,rawFrameSHA:seq.frameHash,frameStorage:seq.storage,badPosePages:seq.badPages,manifestChanged:seq.manifestChanged,
     videoHash:sha(f),fullyDecoded:true,arguments:args.map(x=>path.isAbsolute(x)?path.basename(x):x)}
    const receipt=json(join(run,'movie.json'),meta)
    console.log('encoded '+JSON.stringify(media))

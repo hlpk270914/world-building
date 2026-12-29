@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "at": "2026-12-27T20:09:19.492Z",
+  "at": "2026-12-28T19:36:47.026Z",
   "scope": "complete local toolkit including both CC0 presets and optional compression paths",
   "deep": true,
   "host": [
@@ -3661,10 +3661,10 @@
       "licenseFile": "blender/blender-5.2.6-windows-x64/license/spdx/OFL-1.1.txt",
       "licenseDigest": "0d4fe5bc00f05cd54c6f4cab983e1d4f412f000e4cb80fb58b913a5c1fb50cb2",
       "purpose": "offline type and generated sign textures",
-      "modified": false,
+      "modified": "Project-specific Quay Sans CJK SC subset by lib/lettering.mjs. The original is used for fullFont or when the subset does not fit.",
       "distributed": true,
       "inWorkflowZIP": false,
-      "notice": "unchanged in the player with attribution, copy of OFL and original font metadata"
+      "notice": "Keep attribution, OFL terms and metadata. Subsets retain the OFL and use a different family name. The source WOFF2 is read-only."
     }
   ],
   "limits": [

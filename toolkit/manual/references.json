@@ -255,7 +255,7 @@
       "publisher": "Noto / Adobe",
       "url": "https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE",
       "locator": "Permission and conditions",
-      "use": "嵌入原字体及其声明",
+      "use": "字体原件、内嵌子集和许可声明",
       "published": null,
       "observed": "2026-12-27",
       "checked": "2026-12-27",
@@ -378,6 +378,71 @@
       "checked": "2026-12-27",
       "unit": "技术说明",
       "method": "检查原站对应章节。动态文档不推定发布日期，版本和本地内容另见锁与逐项清单。"
+    },
+    {
+      "id": "R30",
+      "title": "WOFF File Format 2.0",
+      "publisher": "W3C",
+      "url": "https://www.w3.org/TR/WOFF2/",
+      "locator": "§3–§5 · Table directory, compressed data block, checksums",
+      "use": "读取表目录与 Brotli 数据，回写长度，解码端重算校验值",
+      "published": "2024-08-08",
+      "observed": "2026-12-28",
+      "checked": "2026-12-28",
+      "unit": "字体技术与分发条件",
+      "method": "打开对应原文，记录规范版本或保留发布日期为空。用锁定文件和浏览器实测本次实现。"
+    },
+    {
+      "id": "R31",
+      "title": "cmap · Character to Glyph Index Mapping Table",
+      "publisher": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/typography/opentype/spec/cmap",
+      "locator": "OpenType 1.9.1 · Formats 4, 12 and 14",
+      "use": "字符范围映射、平面外字符与变体选择符",
+      "published": null,
+      "observed": "2026-12-28",
+      "checked": "2026-12-28",
+      "unit": "字体技术与分发条件",
+      "method": "打开对应原文，记录规范版本或保留发布日期为空。用锁定文件和浏览器实测本次实现。"
+    },
+    {
+      "id": "R32",
+      "title": "GSUB · Glyph Substitution Table",
+      "publisher": "Microsoft",
+      "url": "https://learn.microsoft.com/en-us/typography/opentype/spec/gsub",
+      "locator": "OpenType 1.9.1 · Lookup types 1, 3, 4, 6 and 7",
+      "use": "追踪上下文字形替换并保留可达字形",
+      "published": null,
+      "observed": "2026-12-28",
+      "checked": "2026-12-28",
+      "unit": "字体技术与分发条件",
+      "method": "打开对应原文，记录规范版本或保留发布日期为空。用锁定文件和浏览器实测本次实现。"
+    },
+    {
+      "id": "R33",
+      "title": "The Compact Font Format Specification",
+      "publisher": "Adobe Systems",
+      "url": "https://adobe-type-tools.github.io/font-tech-notes/pdfs/5176.CFF.pdf",
+      "locator": "v1.0 · INDEX Data, CharStrings INDEX",
+      "use": "保留在用字形的原始指令与字形号，清除未使用轮廓",
+      "published": "2003-12-04",
+      "observed": "2026-12-28",
+      "checked": "2026-12-28",
+      "unit": "字体技术与分发条件",
+      "method": "打开对应原文，记录规范版本或保留发布日期为空。用锁定文件和浏览器实测本次实现。"
+    },
+    {
+      "id": "R34",
+      "title": "SIL Open Font License · Noto Sans CJK",
+      "publisher": "Noto / Adobe",
+      "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/LICENSE",
+      "locator": "Permission and conditions, 1–5 · OFL 1.1",
+      "use": "子集改名、保留声明与许可。2007 年为许可版本日期，未采用作字体发布日期",
+      "published": null,
+      "observed": "2026-12-28",
+      "checked": "2026-12-28",
+      "unit": "字体技术与分发条件",
+      "method": "打开对应原文，记录规范版本或保留发布日期为空。用锁定文件和浏览器实测本次实现。"
     }
   ],
   "photographs": [
@@ -388,19 +453,26 @@
       "title": "One of the waterways in Wuzhen Ancient Town.jpg",
       "published": "2023-12-21",
       "observed": "2023-12-18",
-      "scope": "乌镇水巷 · 日光",
+      "scope": "乌镇水巷 · 俯视",
       "unit": "定性观察，未作摄影测量",
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "以窗格和檐口估计人的尺度。绿水上有亮天光与暗檐影，倒影随视角分成几截。",
+      "use": "由船身、桥面与河宽估计相对尺度。绿色水面有成片亮区，屋檐边缘投下长影。这一俯视角度不能精确判断人物身高。",
       "url": "https://commons.wikimedia.org/wiki/File%3AOne_of_the_waterways_in_Wuzhen_Ancient_Town.jpg",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/d/df/One_of_the_waterways_in_Wuzhen_Ancient_Town.jpg",
         "bytes": 4190693,
         "sha256": "c253c5c9d15313d60f635fa64a82036c74307408728af2a679d5f671b5c934e3",
         "downloadedUTC": "2026-12-27T14:45:06.897938Z"
-      }
+      },
+      "framing": "桥身下游、两岸屋顶和中间小船",
+      "lightAndMoisture": "光从屋檐一侧照到河心，水色有明暗分区。屋顶和石面干湿未定。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        4032,
+        2268
+      ]
     },
     {
       "id": "P02",
@@ -414,14 +486,21 @@
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "参考船宽相对船夫肩宽、船壳吃水和橹杆方向。实拍为站姿，样例改用坐姿，握持由逆向运动学解算。",
+      "use": "参考船宽与船夫肩宽、船壳水线及橹杆方向。照片里的船夫站着，样例的坐姿与握持由另设的骨架和动作求解。",
       "url": "https://commons.wikimedia.org/wiki/File%3ATraditional_sculling_boat_on_canal_Zhouzhuang_China.jpg",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/a/a8/Traditional_sculling_boat_on_canal_Zhouzhuang_China.jpg",
         "bytes": 63763,
         "sha256": "7fd85710b906b96a2cef931bb4304024c1f55db7ca1f3aeb4d6fbc46782eb30b",
         "downloadedUTC": "2026-12-27T14:45:07.9709733Z"
-      }
+      },
+      "framing": "船尾人物与两舷、船首水线",
+      "lightAndMoisture": "河道内散射光，水面有波纹。未据亮度估算船板含水率。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        369,
+        416
+      ]
     },
     {
       "id": "P03",
@@ -435,14 +514,21 @@
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "参照篷弧、斜向编纹、竹箍绑扎和漆木边缘磨损。依桨和舷板相对大小估计构件比例。",
+      "use": "以篷面宽度、舱口和靠岸石板作相对参照。可见弧形顶、交错编纹和深色边框。照片没有提供绑绳的材料或桨杆尺寸。",
       "url": "https://commons.wikimedia.org/wiki/File%3A%E7%BB%8D%E5%85%B4%E4%B9%8C%E7%AF%B7%E8%88%B9.JPG",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/8/85/%E7%BB%8D%E5%85%B4%E4%B9%8C%E7%AF%B7%E8%88%B9.JPG",
         "bytes": 649253,
         "sha256": "006634b4415f73f66059ea2066cd6c2e0c84b02f6b73a7bc2fd74172da486975",
         "downloadedUTC": "2026-12-27T14:45:10.4073003Z"
-      }
+      },
+      "framing": "右下近篷、居中的舱口与左下岸石",
+      "lightAndMoisture": "水面很亮，篷顶有分散反光。不能只凭高光判断篷面湿度。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        1500,
+        1125
+      ]
     },
     {
       "id": "P04",
@@ -451,19 +537,26 @@
       "title": "Chinese tea house, Beijing.jpg",
       "published": "2007-12-26",
       "observed": "2007-12-24",
-      "scope": "北京茶馆 · 室内",
+      "scope": "北京茶馆 · 门前",
       "unit": "定性观察，未作摄影测量",
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "看坐姿、桌面高度和局部暖光下的暗部。没有复刻人物身份或还原建筑。",
+      "use": "门口站立的人与门洞用于判断比例。两侧灯笼下的木柱呈暖色，门内石壁较暗。图中看不到坐姿与桌面，这两项按样例的家具和骨架另行校核。",
       "url": "https://commons.wikimedia.org/wiki/File%3AChinese_tea_house%2C_Beijing.jpg",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/8/80/Chinese_tea_house%2C_Beijing.jpg",
         "bytes": 692119,
         "sha256": "5ad8cb46a021359093499fe7af761beee07b8e0866e6a495eb3b9c7bf5de69fa",
         "downloadedUTC": "2026-12-27T14:45:12.4487911Z"
-      }
+      },
+      "framing": "右侧人物与门洞、两只灯笼及后方石壁",
+      "lightAndMoisture": "灯笼位于两侧上方，人物正面可见细节。门柱与石面的干湿未定。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        2048,
+        1360
+      ]
     },
     {
       "id": "P05",
@@ -477,14 +570,21 @@
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "以座面与立柱作比例参照，观察玻璃边线、金属夹具和长椅受力。湿路和雨痕另行设计。",
+      "use": "对照条状座板、支脚、立柱底座和玻璃反射。近侧可见破损玻璃和地面碎片，只参考可辨结构。湿路和雨痕另行设计。",
       "url": "https://commons.wikimedia.org/wiki/File%3AMetrobus_bus_shelter_Mass_Ave_Bethesda_MD_20210417_121752_1.jpg",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/Metrobus_bus_shelter_Mass_Ave_Bethesda_MD_20210417_121752_1.jpg",
         "bytes": 20817294,
         "sha256": "288ae2f8bff07d2f9080ffa56f7e073a2693ebe89180f4e4542b4d407e20371d",
         "downloadedUTC": "2026-12-27T14:46:30.1928034Z"
-      }
+      },
+      "framing": "中下方破损处与右侧座板、支脚和立柱",
+      "lightAndMoisture": "白天室外光，玻璃有天空和树木的映像。未将地面亮点解释为雨水。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        7360,
+        4912
+      ]
     },
     {
       "id": "P06",
@@ -493,19 +593,26 @@
       "title": "Man walking and taking off a hat (rbm-QP301M8-1887-044a~2).jpg",
       "published": "2014-02-05",
       "observed": "1884–1886",
-      "scope": "行走脱帽 · 连续摄影",
+      "scope": "行走脱帽 · 侧面单帧",
       "unit": "定性观察，未作摄影测量",
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "《Animal Locomotion》1887 年出版。侧面序列中后脚跟抬起再离地。用来观察步态顺序，动作曲线独立制作。",
+      "use": "这张单幅实拍中，后脚跟已经抬起，另一脚平放。只据此观察脚踝与膝盖相对位置，步频、离地时刻和连续动作由样例编舞设定。",
       "url": "https://commons.wikimedia.org/wiki/File%3AMan_walking_and_taking_off_a_hat_%28rbm-QP301M8-1887-044a~2%29.jpg",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/8/8d/Man_walking_and_taking_off_a_hat_%28rbm-QP301M8-1887-044a~2%29.jpg",
         "bytes": 210796,
         "sha256": "34557a9cdf0a0ec714babe57e0d24a6a80b0e22da8f807159f06daa827d02f2a",
         "downloadedUTC": "2026-12-27T14:45:15.2101151Z"
-      }
+      },
+      "framing": "下方编号 2、网格前的侧身姿态与鞋底",
+      "lightAndMoisture": "黑白摄影，光向与地面湿度均不据此确定。网格只作相对位置参照。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        812,
+        1478
+      ]
     },
     {
       "id": "P07",
@@ -514,19 +621,26 @@
       "title": "Canal in Wuzhen.JPG",
       "published": "2009-06-06",
       "observed": "2009-04-25（EXIF）",
-      "scope": "乌镇河道 · 晴天",
+      "scope": "乌镇河道 · 远眺",
       "unit": "定性观察，未作摄影测量",
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "用窗洞、岸高与水位相对关系估计进深。白墙对照深色窗洞，浑绿水的暗处仍能辨出岸线。",
+      "use": "以右岸门窗、墙脚、水线和船体估计前后层次。白墙与深色水边互相衬托，远处桥洞边缘较淡。",
       "url": "https://commons.wikimedia.org/wiki/File%3ACanal_in_Wuzhen.JPG",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/3/3f/Canal_in_Wuzhen.JPG",
         "bytes": 3014023,
         "sha256": "d69aa96c61cce4fab2cb11e3f836b64d345754f39cbd55a01276ba201f54c0db",
         "downloadedUTC": "2026-12-27T18:19:00.6709515Z"
-      }
+      },
+      "framing": "前景船、右岸建筑与远桥",
+      "lightAndMoisture": "背景明亮、对比低。不能据此确定具体天气或墙脚含水率。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        3072,
+        2304
+      ]
     },
     {
       "id": "P08",
@@ -540,14 +654,21 @@
       "locator": "Summary / File history / original file",
       "checked": "2026-12-27",
       "method": "图页与原始图像均已读取，仅以实拍作定性参照，不分发像素。",
-      "use": "留意近处深色木构和远侧黄白亮水的分离。图页日期与元数据存在差异，不据此推断太阳时。",
+      "use": "河心有亮色细波，两岸树木与近侧建筑偏暗。比较船身、倒影和岸线的相对明度。图页日期与元数据有差异，不据此推断太阳时。",
       "url": "https://commons.wikimedia.org/wiki/File%3AWuzhen_town_1.jpg",
       "payload": {
         "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Wuzhen_town_1.jpg",
         "bytes": 3588119,
         "sha256": "977298c40a0fed20b56a24d9abc5ac45b144602554c5e129ca5af473a8d38032",
         "downloadedUTC": "2026-12-27T18:19:01.9064428Z"
-      }
+      },
+      "framing": "河心水纹、船尾、左侧树木与右岸檐影",
+      "lightAndMoisture": "逆光方向依据天光和水面亮区估计。驳岸背光处不能确定湿度。",
+      "visualReview": "2026-12-29",
+      "dimensions": [
+        3888,
+        2592
+      ]
     }
   ],
   "details": "../THIRD_PARTY.json"

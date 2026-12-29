@@ -87,6 +87,7 @@ const supports={
  'Saddle stud':['Downspout clip'],
  'Downspout clip':['Downspout'],
  'Copper band':['Porch post'],
+ 'Bracket arm':['Porch post'],'Carved rail':['Bracket arm'],'Knee pin':['Bracket arm'],'Knee rivet':['Knee pin'],
  'Outlet shadow':['Downspout'],
  'Access step':['Stair bearing'],
  'Stair newel':['Access step'],
@@ -304,15 +305,15 @@ function checkBlades(parts,m){
   const pos=new Float32Array(unpack(m.position)),idx=new Uint32Array(unpack(m.index))
   const matrix=new THREE.Matrix4().fromArray(m.transform)
   const points=Array.from({length:pos.length/3},(_,k)=>new THREE.Vector3().fromArray(pos,3*k).applyMatrix4(matrix))
-  const stride=23,leaves=points.length/stride
-  assert(Number.isInteger(leaves)&&leaves>0&&idx.length===leaves*84,'broken bank plant topology')
+  const steps=18,stride=(steps-1)*3+2,indices=(steps-1)*12,leaves=points.length/stride
+  assert(Number.isInteger(leaves)&&leaves>0&&idx.length===leaves*indices,'broken bank plant topology')
   const strict=parts.filter(p=>p.name==='Landing pier'||p.name==='Mooring post')
   assert.equal(strict.filter(p=>p.box.min.z<5).length,16,'near bank posts or piers missing')
-  const fittings=parts.filter(p=>['Mooring line','Sleeve','Post rivet','Peened rim','Brass plug','Unravelled end','Dressed lip'].includes(p.name))
+  const fittings=parts.filter(p=>['Mooring line','Sleeve','Post rivet','Peened rim','Brass plug','Unravelled end','Dressed lip','Drift'].includes(p.name))
   const beds=parts.filter(p=>p.name==='Nosing'),drains=parts.filter(p=>p.name==='Limestone runnel')
   assert(beds.length&&drains.length)
   const offsets=[-4,0,4]
-  const problem=[],stats={leaves,triangles:idx.length/3,postsAndPiers:strict.length,hardware:fittings.length,offsetsMM:offsets,minAreaMM2:Infinity,minDrainClearanceMM:Infinity,maxSeamOffsetMM:0,minBoxClearanceMM:100}
+  const problem=[],stats={steps,leaves,triangles:idx.length/3,postsAndPiers:strict.length,hardware:fittings.length,offsetsMM:offsets,minAreaMM2:Infinity,minDrainClearanceMM:Infinity,maxSeamOffsetMM:0,minBoxClearanceMM:100}
   for(let id=0;id<leaves;id++){
     const anchor=points[id*stride],candidates=beds.filter(p=>Math.abs(p.box.max.y-anchor.y-.012)<.00025&&p.box.min.x-.006<=anchor.x&&anchor.x<=p.box.max.x+.006)
     const gap=Math.min(...candidates.map(p=>Math.abs(p.box.min.z-anchor.z)))
@@ -325,7 +326,7 @@ function checkBlades(parts,m){
       const box=new THREE.Box3().setFromPoints(vertices)
       const blade={box,faces:[]}
       const arr=i=>vertices[idx[i]-id*stride]
-      for(let i=id*84;i<(id+1)*84;i+=3){
+      for(let i=id*indices;i<(id+1)*indices;i+=3){
         const t=new THREE.Triangle(arr(i),arr(i+1),arr(i+2))
         stats.minAreaMM2=Math.min(stats.minAreaMM2,1e6*t.getArea())
         blade.faces.push({t,b:new THREE.Box3().setFromPoints([t.a,t.b,t.c])})
@@ -358,7 +359,74 @@ function checkBlades(parts,m){
 // Cross-check the trees in the running browser against the exported
 // building. Keep true foliage indices, so the test follows this camera's
 // active LOD. Offsets deliberately cover more than normal light wind.
-export async function gardenCheck(glb,meshes,count){
+// Each pendant has one root vertex on the axis of every three-sided
+// ring except the fixed anchor. Nodes share the same normalised byte
+// with the branch. Evaluate the field at the actual float positions.
+// This CPU check complements the moving colour and shadow captures.
+export function checkShoots(meshes,trees){
+ const decode=(str,Type)=>new Type(Uint8Array.from(Buffer.from(str,'base64')).buffer)
+ const wind=(p,w,t)=>.014*w/255*Math.sin(.956*t+p[0]*1.35+p[2]*.876-.416*p[1])
+ const probe=[0,1.51,3.211,4.43,6.65,13,14.37,15.5,16.56]
+ const rows=[]
+ for(const [tree,definition]of trees.entries()){
+   if(definition[4]!==1)continue
+   const bark=meshes[2*tree],leaves=meshes[2*tree+1]
+   assert(bark.name==='Bark'&&leaves.name==='Willow foliage'&&bark.twig&&leaves.twig,'missing willow data')
+   assert.deepEqual(bark.transform,leaves.transform,'independent shoot transform')
+   const read=m=>{
+     const pos=decode(m.position,Float32Array),w=decode(m.twig,Uint8Array),uv=decode(m.uv,Float32Array)
+     const used=new Set(decode(m.index,Uint32Array))
+     assert(pos.length===3*w.length&&uv.length===2*w.length,'missing wind weights')
+     return {w,uv,p:i=>pos.subarray(i*3,i*3+3),used}
+   }
+   const b=read(bark),l=read(leaves)
+   const spacing=.0001,key=(x,y,z)=>[Math.round(x/spacing),Math.round(y/spacing),Math.round(z/spacing)].join('/')
+   const cells=new Map()
+   let rings=0,matched=0,longest=0,rest=0,max=0,radius=Infinity
+   for(let i=0;i<b.w.length;i++){
+      const weight=b.w[i]
+      if(!weight)continue
+      const ring=[i,i+1,i+2].map(k=>{
+         assert(b.w[k]===weight&&b.used.has(k),'broken shoot ring')
+         return b.p(k)
+      })
+      const center=[0,1,2].map(j=>ring.reduce((s,v)=>s+v[j],0)/3)
+      radius=Math.min(radius,...ring.map(p=>Math.hypot(...center.map((v,k)=>v-p[k]))))
+      const cell=key(...center)
+      if(!cells.has(cell))cells.set(cell,[])
+      cells.get(cell).push({center,ring,weight,used:false})
+      rings++;i+=2
+   }
+   for(let i=0;i<l.w.length;i++){
+      if(!l.w[i]||l.uv[2*i+1]!==0||l.uv[2*i]!==.5)continue
+      assert(l.used.has(i),'unreferenced petiole')
+      const p=l.p(i)
+      const seek=([x,y,z])=>{
+         for(const u of [0,spacing,-spacing])for(const v of [0,spacing,-spacing])for(const s of [0,spacing,-spacing]){
+            const list=cells.get(key(x+u,y+v,z+s))
+            if(!list)continue
+            const d=list.find(q=>!q.used&&Math.hypot(...q.center.map((x,k)=>x-p[k]))<.000008)
+            if(d)return d
+         }
+      }
+      const q=seek(p)
+      assert(q&&l.w[i]===q.weight,'detached willow leaf '+tree+'/'+i)
+      matched++;q.used=true
+      const [x,y,z]=q.center.map((v,j)=>p[j]-v)
+      rest=Math.max(rest,Math.hypot(x,y,z))
+      for(const t of probe){
+         const a=wind(p,q.weight,t),b=q.ring.reduce((a,r)=>a+wind(r,q.weight,t),0)/3
+         longest=Math.max(longest,Math.abs(a));max=Math.max(max,Math.hypot(x+a-b,y,z))
+      }
+   }
+   assert(rings>0&&matched===rings,'canopy node count '+tree+' '+matched+'/'+rings)
+   assert(max<.00001&&max<radius*.02,'branch attachment under full wind')
+   rows.push({tree,rings,matched,restMaximumMM:rest*1000,peakOffsetMM:max*1000,peakExcursionMM:longest*1000,minimumRadiusMM:radius*1000})
+ }
+ return {rows,probeSeconds:probe,wind:1,unit:'mm',method:'active LOD, centre of each moving ring versus blade base, wind field evaluated on exported browser buffers'}
+}
+export async function gardenCheck(glb,meshes,trees){
+  const count=trees.length
   const parts=shellParts(await makeIO().read(glb))
   const ground=new Set(['Near continuation','Quay extension','Embankment','Far quay','Tree curb','Root grass','Tree well','Coping lip','Coping tail','Coping'])
   const architecture=parts.filter(p=>!ground.has(p.name))
@@ -403,7 +471,7 @@ export async function gardenCheck(glb,meshes,count){
     if(branch)assert(seated,'floating tree '+tree)
     result.push({tree,mesh:m.name,triangles:idx.length/3,offsets,bed:bed?.id})
   }
-  return {count,blades,toleranceMM:.48,reference:'posed browser geometry, full opaque branch assembly, active leaf LOD, architecture at rest, rigid horizontal leaf offsets, soil and curb excluded from exclusion test',result}
+  return {count,blades,shoots:checkShoots(meshes,trees),fallen:parts.filter(p=>p.name==='Drift').length,toleranceMM:.48,reference:'posed browser geometry, full opaque branch assembly, active leaf LOD, architecture at rest, rigid horizontal leaf offsets, soil and curb excluded from exclusion test',result}
 }
 
 // The awning is a small controlled specimen for end-grain projection.
@@ -488,6 +556,383 @@ function patterns(parts){
  }
  return result
 }
+
+// A connected prop can still penetrate its neighbour. Inspect real world
+// vertices after export, without accepting a rotated local bounding box
+// as proof. Topology is welded at the original 32-bit tuple (no epsilon).
+function boundVolumes(parts,verify=true){
+ const pick=name=>parts.filter(o=>o.name===name)
+ const pointSet=o=>faces(o).flatMap(({t})=>[t.a,t.b,t.c])
+ const shape=o=>new THREE.Box3().setFromPoints(pointSet(o))
+ const books=pick('Ledger').sort((a,b)=>a.box.min.y-b.box.min.y)
+ assert.equal(books.length,3,'three bound books')
+ const board=pick('Tongue and groove').filter(p=>p.box.clone().expandByScalar(.002).intersectsBox(books[0].box))
+ assert.equal(board.length,3,'counter slats')
+ const base=shape(board[0]),counter=board.slice(1).reduce((b,p)=>b.union(shape(p)),base)
+ const tray=pick('Tea boat').find(o=>o.box.intersectsBox(counter.clone().expandByScalar(.002)))
+ assert(tray,'tea tray is missing from the counter')
+ const pieces=[tray,...pick('Lip').filter(o=>o.box.intersectsBox(tray.box))]
+ const edge=Math.max(...pieces.map(p=>shape(p).max.x))
+ const mm=n=>+(n*1000).toFixed(4)
+ function topology(o){
+   const keys=new Map(),edges=new Map(),adj=new Map()
+   const vertex=p=>{
+     const key=[p.x,p.y,p.z].join('/')
+     if(!keys.has(key)){keys.set(key,keys.size);adj.set(keys.size-1,new Set())}
+     return keys.get(key)
+   }
+   function edge(a,b){
+     const key=a<b?a+'/'+b:b+'/'+a
+     let row=edges.get(key)||[0,0];row[0]++;row[1]+=a<b?1:-1;edges.set(key,row)
+     adj.get(a).add(b);adj.get(b).add(a)
+   }
+   for(const {t} of faces(o)){
+     const a=vertex(t.a),b=vertex(t.b),c=vertex(t.c)
+     assert(t.getArea()>0,'collapsed binding face')
+     edge(a,b);edge(b,c);edge(c,a)
+   }
+   const visit=new Set([0])
+   for(const i of visit)for(const j of adj.get(i))visit.add(j)
+   // For a connected orientable closed surface, one handle per bore.
+   const closed=visit.size===keys.size&&[...edges.values()].every(([n,d])=>n===2&&!d)
+   const chi=keys.size-edges.size+faces(o).length
+   return {closed,vertices:keys.size,edges:edges.size,faces:faces(o).length,genus:closed?(2-chi)/2:null}
+ }
+ const data=books.map((o,k)=>{
+    const stitches=pick('Stitch').filter(t=>o.parent?t.parent===o.parent:!t.parent&&Math.abs(t.box.getCenter(new THREE.Vector3()).y-o.box.max.y)<.002)
+    const body=shape(o),all=stitches.reduce((box,t)=>box.union(shape(t)),body.clone())
+    const supporting=k?[books[k-1]]:board
+    const supportHeight=k?shape(books[k-1]).max.y:counter.max.y
+    const rays=[-109,-36,37,110].map(z=>new THREE.Ray(
+      new THREE.Vector3(.0745,.05,z*.001),new THREE.Vector3(0,-1,0)).applyMatrix4(o.matrix))
+    const hit=new THREE.Vector3()
+    const open=rays.filter(r=>!faces(o).some(({t})=>r.intersectTriangle(t.a,t.b,t.c,false,hit))).length
+    const item={open,name:o.id,...topology(o),pieces:stitches.length,attached:stitches.filter(t=>touches(o,t,.00006)).length,
+       support:!!supporting.find(p=>touches(o,p,.00006)),gapMM:mm(body.min.y-supportHeight),
+       trayMM:mm(all.min.x-edge),outsideMM:mm(counter.max.x-all.max.x),
+       crossings:pieces.filter(p=>touches(p,o,0)).map(p=>p.id),
+       marginMM:mm(Math.min(all.min.y-body.min.y,body.max.y-all.max.y))}
+    if(verify){
+       assert(item.closed&&item.genus===4&&item.open===4&&o.extras.bindingHoles===4,'four through-holes per book')
+       assert(item.pieces===9&&item.attached===9,'threads must sit on their own binding')
+       assert(item.crossings.length===0&&item.trayMM>0&&item.outsideMM>0,'register collides with the tea tray or leaves the counter')
+       assert(item.support&&Math.abs(item.gapMM)<.06&&item.marginMM>=-.06,'seating or thread protrusion')
+    }
+    return item
+ })
+ const trayGapMM=mm(shape(tray).min.y-counter.max.y)
+ if(verify){
+    assert.equal(pieces.length,5)
+   const top=books[2],shift=new THREE.Vector3(-(data[2].trayMM+14)*.001,0,0)
+   const moved={...top,faces:null,box:top.box.clone().translate(shift),matrix:top.matrix.clone().premultiply(new THREE.Matrix4().makeTranslation(shift.x,0,0))}
+   assert(pieces.some(p=>touches(p,moved,0)),'shifted book should intersect the tray')
+    assert(board.some(p=>touches(tray,p,.00006))&&Math.abs(trayGapMM)<.06,'tray not resting on the counter')
+ }
+ return {trayGapMM,edgeMM:mm(edge),toleranceMM:.06,books:data}
+}
+
+// The outside of each shaft, shoe and band must unwrap continuously in
+// azimuth and along the meridian. Check the actual corner attributes after
+// export, excluding hidden flat caps and allowing a single turn at the join.
+// On the closed copper profile the return across the buried inside edge may
+// jump in V. The U period and all triangle derivatives must still agree.
+function postSections(parts,verify=true){
+ const reports={},turn=x=>x-Math.round(x)
+ for(const [kind,expected] of [['Porch post',6],['Lotus foot',6],['Copper band',24]]){
+  const items=parts.filter(p=>p.name===kind),ring=kind==='Copper band'
+  const result=reports[kind]={count:items.length,sideTriangles:0,radialSegments:[],profileRows:[],maxChordErrorMm:0,discontinuities:0,maxOffset:0,maxGradientError:0}
+  for(const part of items){
+    const {turnSpan:span,radialSegments,profileRows}=part.extras
+    const seen=new Map(),angles=new Set(),positive=new Set()
+    let side=0,radius=0
+    for(const prim of part.mesh.listPrimitives()){
+       const xyz=prim.getAttribute('POSITION'),tex=prim.getAttribute('TEXCOORD_0'),idx=prim.getIndices()
+       const row=Array.from({length:xyz.getCount()},(_,j)=>{
+          const [x,y,z]=xyz.getElement(j,[]),[u,v]=tex.getElement(j,[])
+          const r=Math.hypot(x,z),a=Math.atan2(z,x)/(2*Math.PI)
+          return {key:[x,y,z].join(','),y,a,r,u,v}
+       })
+       const lo=xyz.getMin([])[1],hi=xyz.getMax([])[1]
+       for(let j=0;j<(idx??xyz).getCount();j+=3){
+         const vs=[0,1,2].map(k=>row[idx?idx.getScalar(j+k):j+k])
+         if(!ring&&[lo,hi].some(h=>vs.every(p=>Math.abs(h-p.y)<1e-7)))continue
+         side++
+         for(const [i,p] of vs.entries()){
+            const q=vs[(i+1)%3],other=seen.get(p.key)
+            angles.add(Math.abs(p.a)<1e-7?0:(p.a+1)%1)
+            if(Math.abs(p.a)<1e-7)positive.add(p.key)
+            radius=Math.max(radius,p.r)
+            if(!other)seen.set(p.key,{u:p.u,v:p.v,gap:0})
+            else other.gap=Math.max(other.gap,Math.abs(turn(p.u-other.u)),ring?0:Math.abs(turn(p.v-other.v)))
+            const du=Math.abs(p.u-q.u+turn(p.a-q.a))
+            const dv=span?Math.abs(Math.abs(p.v-q.v)-Math.hypot(p.r-q.r,p.y-q.y)/span):0
+            result.maxGradientError=Math.max(result.maxGradientError,du,dv)
+         }
+       }
+    }
+    const rays=[...angles].sort((a,b)=>a-b).filter((a,i,v)=>!i||a-v[i-1]>1e-6)
+    const n=rays.length,m=positive.size
+    if(!result.radialSegments.includes(n))result.radialSegments.push(n)
+    if(!result.profileRows.includes(m))result.profileRows.push(m)
+    result.sideTriangles+=side
+    for(const {gap} of seen.values()){
+       result.maxOffset=Math.max(result.maxOffset,gap)
+       if(gap>1e-5)result.discontinuities++
+    }
+    result.maxChordErrorMm=Math.max(result.maxChordErrorMm,radius*(1-Math.cos(Math.PI/n))*1000)
+    if(verify){
+       assert(span>0&&n>3&&m>=2,'missing section data '+part.id)
+       assert.equal(radialSegments,n,part.id)
+       assert(rays.every((a,i)=>Math.abs(a-i/n)<1e-6),'irregular rim '+part.id)
+       assert.equal(profileRows,m,part.id)
+       assert.equal(side,2*n*(m-(ring?0:1)),part.id)
+       assert.equal(seen.size,n*m,part.id)
+    }
+  }
+  if(verify){
+    assert.equal(result.count,expected,kind)
+    assert.equal(result.discontinuities,0,'texture jump on '+kind)
+    assert(result.maxChordErrorMm<.2&&result.maxGradientError<1e-5,'coarse rim or skewed UV on '+kind)
+  }
+  for(const k of ['maxChordErrorMm','maxOffset','maxGradientError'])result[k]=+result[k].toPrecision(6)
+ }
+ return reports
+}
+
+function checkPostSections(parts){
+ const result=postSections(parts)
+ const p=parts.find(p=>p.name==='Porch post')
+ const uv=p.mesh.listPrimitives()[0].getAttribute('TEXCOORD_0').getArray()
+ const before=uv.slice()
+ try{
+    // Reintroduce a cropped circumference on a single post, in memory.
+    for(let i=0;i<uv.length;i+=2)uv[i]*=.45
+    assert.throws(()=>postSections(parts),/texture jump on Porch post/)
+ }finally{uv.set(before)}
+ return {sections:result,negative:'cropped turn rejected'}
+}
+
+// Walk the actual side chart on the overhanging corbels. Every turn of
+// the bevel has two edges at the hidden join. The cheek caps meet the
+// chart only at the outermost pair of rings. Check geometric closure
+// separately, including every pin, so a coincident box cannot seat a rail.
+function bracketSections(parts,strict=true){
+ const list=name=>parts.filter(p=>p.name===name)
+ const result={arms:0,rails:0,pins:0,studs:0,sideTriangles:0,closed:0,negativeFaces:0}
+ const labels={'Bracket arm':'arms','Carved rail':'rails','Knee pin':'pins','Knee rivet':'studs'}
+ const items=parts.filter(p=>Object.hasOwn(labels,p.name))
+ for(const part of items){
+    result[labels[part.name]]++
+    const {filletStations:n,filletRings:m}=part.extras
+    const seen=new Map(),welded=new Map(),edges=new Map()
+    let count=0,tris=0,negative=0
+    for(const p of part.mesh.listPrimitives()){
+       const pos=p.getAttribute('POSITION'),uv=p.getAttribute('TEXCOORD_0'),index=p.getIndices(),normal=p.getAttribute('NORMAL')
+       const low=pos.getMin([])[2],high=pos.getMax([])[2]
+       const vs=Array.from({length:pos.getCount()},(_,i)=>{
+          const xyz=pos.getElement(i,[]),key=xyz.join(',')
+          if(!welded.has(key))welded.set(key,welded.size)
+          return {v:new THREE.Vector3(...xyz),n:new THREE.Vector3(...normal.getElement(i,[])),u:uv.getElement(i,[]),id:welded.get(key)}
+       })
+       for(let k=0;k<(index||pos).getCount();k+=3){
+          const tri=[0,1,2].map(j=>vs[index?index.getScalar(k+j):k+j])
+          const t=new THREE.Triangle(...tri.map(p=>p.v))
+          const nn=t.getNormal(new THREE.Vector3())
+          if(!t.getArea()||n&&tri.reduce((s,p)=>s+nn.dot(p.n),0)<=0)negative++
+          tris++
+          const side=n&&![low,high].some(z=>tri.every(p=>Math.abs(p.v.z-z)<1e-7))
+          if(side)count++
+          for(const [i,p] of tri.entries()){
+             const a=p.id,b=tri[(i+1)%3].id
+             const key=a<b?a+'-'+b:b+'-'+a
+             const e=edges.get(key)||[0,0]
+             edges.set(key,[e[0]+1,e[1]+(a<b?1:-1)])
+             if(!side)continue
+             const s=seen.get(a)||new Set()
+             s.add(p.u.join(','))
+             seen.set(a,s)
+          }
+       }
+    }
+    if(strict){
+       assert.equal(negative,0,'inverted faces on '+part.id)
+       assert.equal(welded.size-edges.size+tris,2,'open shell '+part.id)
+       assert([...edges.values()].every(([k,s])=>k===2&&!s),'unpaired edge '+part.id)
+    }
+    const seams=[...seen.values()].filter(s=>s.size>1)
+    if(part.name==='Bracket arm'||part.name==='Carved rail'){
+       if(strict){
+         assert(n>=48&&m>=8,'missing moulded profile on '+part.id)
+         assert.equal(seen.size,n*m,part.id)
+         assert.equal(count,2*n*(m-1),part.id)
+         assert.equal(seams.length,m,'multiple chart seams on '+part.id)
+         assert(seams.every(s=>s.size===2),'overlapping edge coordinates on '+part.id)
+       }
+       result.sideTriangles+=count
+    }
+    result.negativeFaces+=negative
+    if(welded.size-edges.size+tris===2&&[...edges.values()].every(([k,s])=>k===2&&!s))result.closed++
+    if(!strict&&negative)console.log(part.id,negative)
+ }
+ if(strict){
+    assert.equal(result.arms,12)
+    assert.equal(result.rails,24)
+    assert.equal(result.pins,24)
+    assert.equal(result.studs,48)
+    for(const p of list('Bracket arm'))for(const other of ['Porch post','Lintel']){
+       assert(list(other).some(q=>touches(p,q,.00048)),p.id+' lost bearing against '+other)
+    }
+ }
+ return result
+}
+
+
+// Measure the stone itself after export. End caps, sloping floors and grate
+// seats are hidden at a distance. Neither a material tag nor a recipe width
+// establishes a clear channel in the runtime geometry.
+function measureQuay(parts,strict=true){
+ const byName=n=>parts.filter(p=>p.name===n)
+ const x=p=>(p.box.min.x+p.box.max.x)*.5
+ const z=p=>(p.box.min.z+p.box.max.z)*.5
+ const toMM=t=>Math.round(t*1e6)/1e3
+ const ordered=list=>list.sort((a,b)=>x(a)-x(b))
+ const grates=ordered(byName('Soakaway'))
+ assert.equal(grates.length,6)
+ const channels=grates.map(x),courses=[],slivers=[],recesses=[],gaps=[],bearings=[],cuts=[],falls=[]
+ for(let row=-1;row<6;row++){
+    const slabs=ordered(row<0?byName('Paving stone').filter(p=>p.box.max.z>1.7):byName('Nosing').filter(p=>p.extras.step===row))
+    assert(slabs.length>=9)
+    const widths=slabs.map(p=>toMM(p.box.max.x-p.box.min.x))
+    const joints=[],slots=[]
+    for(const [i,p] of slabs.entries()){
+      if(widths[i]<275)slivers.push(p.id)
+      if(i===0)continue
+      const a=slabs[i-1].box.max.x,b=p.box.min.x,mid=(a+b)*.5
+      const width=toMM(b-a),axis=channels.find(q=>q>a&&q<b)
+      if(axis!==undefined){
+         slots.push(width)
+         cuts.push({row,axisMM:toMM(axis),errorMM:toMM(mid-axis),widthMM:width})
+      }else{
+         gaps.push(width)
+         joints.push(mid)
+      }
+    }
+    assert.equal(slots.length,channels.length,'drain missed a course')
+    const prev=courses.at(-1)
+    const lap=prev?Math.min(...joints.flatMap(v=>prev.joints.map(q=>Math.abs(q-v)))):null
+    courses.push({row,count:slabs.length,shortestMM:Math.min(...widths),joints,lapMM:lap===null?null:toMM(lap)})
+ }
+ const maxErrorMM=Math.max(...cuts.map(v=>Math.abs(v.errorMM)))
+ const badSlots=cuts.filter(v=>Math.abs(v.widthMM-42)>.01||Math.abs(v.errorMM)>.01)
+ if(strict){
+   assert.equal(slivers.length,0,'masonry offcuts in quay '+slivers.join(', '))
+   assert.equal(badSlots.length,0,'irregular drain '+JSON.stringify(badSlots))
+   assert(gaps.every(g=>Math.abs(g-8)<.01),'open mortar joint')
+   assert(Math.min(...courses.map(v=>v.shortestMM))>=287.99,'too narrow a landing stone')
+ }
+ const floors=byName('Limestone runnel'),cheeks=byName('Damp backing')
+ const lips=byName('Dressed lip'),outlets=byName('Lapped outlet')
+ const facesAt=p=>faces(p).flatMap(({t})=>[t.a,t.b,t.c])
+ function support(p,items){
+   const count=items.filter(t=>touches(p,t,.00048)).length
+   if(!count)bearings.push(p.id)
+   return count
+ }
+ for(const g of grates){
+    const group=items=>items.filter(p=>Math.abs(x(p)-x(g))<.035).sort((a,b)=>z(a)-z(b))
+    const floor=group(floors),back=group(cheeks)
+    assert.equal(floor.length,6,'missing chute')
+    assert.equal(back.length,6)
+    for(let i=0;i<6;i++){
+       const p=floor[i],q=back[i]
+       support(q,[p]);support(q,[i?floor[i-1]:g])
+       const stones=byName('Nosing').filter(o=>o.extras.step===i)
+       if(support(p,stones)===1)bearings.push(p.id+' lacks second foot')
+       if(strict){
+         const v=facesAt(p)
+         const line=v.filter(a=>Math.abs(a.x-x(g))<.0002)
+         const top=points=>Math.max(...points.map(a=>a.y))
+         const ledges=v.filter(u=>Math.abs(Math.abs(u.x-x(g))-.019)<.0002)
+         function height(points,station){
+            const h=top(points.filter(a=>Math.abs(a.z-station)<.0002))
+            assert(Number.isFinite(h),'channel section missing')
+            return h
+         }
+         const hi=height(line,p.box.min.z),lo=height(line,p.box.max.z)
+         recesses.push(toMM(height(ledges,p.box.min.z)-hi))
+         falls.push(toMM(hi-lo))
+       }
+    }
+    for(const p of group(lips))support(p,floor)
+    for(const p of group(outlets)){
+       const seats=support(p,byName('Nosing').filter(o=>o.extras.step===4))
+       if(seats===1)bearings.push(p.id+' single seat')
+    }
+ }
+ if(strict){
+   assert.equal(floors.length,36)
+   assert.equal(cheeks.length,36)
+   assert.equal(lips.length,60)
+   assert.equal(outlets.length,6)
+   assert.equal(bearings.length,0,'unsupported channels '+bearings)
+   assert(recesses.every(v=>v>=8.9&&v<=11.6),'section depth')
+   assert(falls.every(v=>v>10&&v<15),'insufficient fall at lip')
+ }
+ const range=a=>a.length?[Math.min(...a),Math.max(...a)]:null
+ return {courses:courses.map(({joints,...summary})=>summary),slabs:courses.reduce((n,s)=>n+s.count,0),
+    shortestMM:Math.min(...courses.map(v=>v.shortestMM)),slivers,bearings,
+    slots:cuts.length,badSlots,maxErrorMM,widthMM:range(cuts.map(v=>v.widthMM)),
+    joints:gaps.length,gapMM:range(gaps),recessMM:range(recesses),dropMM:range(falls),
+    channels:floors.length,backs:cheeks.length,lips:lips.length,outlets:outlets.length}
+}
+
+
+// Real near-field litter. Weld only identical positions split for UVs
+// and normals. Trace both sides of the surface and check the bearing panel.
+function fallenLeaves(parts,strict=true){
+ const items=parts.filter(p=>p.name==='Drift')
+ const adjacent=parts.filter(p=>['Landing pier','Mooring post','Dressed lip','Mooring line','Lapped outlet','Slotted gully','Limestone runnel'].includes(p.name))
+ const slabs=parts.filter(p=>p.name==='Nosing')
+ const check={leaves:items.length,unseated:[],collisions:[],closed:0,triangles:0,lowMM:Infinity,highMM:-Infinity,minAreaMM2:Infinity,finishes:{}}
+ for(const [i,p] of items.entries()){
+    const edges=new Map(),vertices=new Set()
+    const name=p.mesh.listPrimitives()[0].getMaterial().getName()
+    check.finishes[name]=(check.finishes[name]||0)+1
+    for(const {t} of faces(p)){
+      check.minAreaMM2=Math.min(check.minAreaMM2,t.getArea()*1e6)
+      check.triangles++
+      const abc=[t.a,t.b,t.c].map(v=>v.toArray().join(' '))
+      for(let k=0;k<3;k++){
+        const a=abc[k],b=abc[(k+1)%3]
+        vertices.add(a)
+        const id=a<b?a+'='+b:b+'='+a
+        const e=edges.get(id)||[0,0]
+        e[0]++
+        e[1]+=a<b?1:-1
+        edges.set(id,e)
+      }
+    }
+    if(vertices.size-edges.size+faces(p).length===2&&[...edges.values()].every(([n,d])=>n===2&&!d))check.closed++
+    const support=slabs.filter(t=>touches(p,t,.00048))
+    if(support.length!==1)check.unseated.push(p.id)
+    if(support.length){
+      const mm=(p.box.min.y-support[0].box.max.y)*1000
+      check.lowMM=Math.min(check.lowMM,mm)
+      check.highMM=Math.max(check.highMM,mm)
+    }
+    for(const q of [...items.slice(0,i),...adjacent])if(touches(p,q,.0002))check.collisions.push([p.id,q.id])
+ }
+ if(strict){
+   assert(items.length>0)
+   assert.equal(check.closed,items.length,'open leaf')
+   assert.equal(check.triangles,items.length*108)
+   assert(check.minAreaMM2>.0001&&check.lowMM>=-.01&&check.highMM<=.2,'invalid section')
+   assert.deepEqual(check.unseated,[],'missing stone contact')
+   assert.deepEqual(check.collisions,[],'intersecting leaves or hardware')
+ }
+ return check
+}
+
 export async function contactCheck(glb){
  const parts=shellParts(await makeIO().read(glb))
  const checked=joints(parts,.00048)
@@ -504,7 +949,17 @@ export async function contactCheck(glb){
  const offset=new THREE.Vector3(0,-.26,0)
  const moved={...peg,box:peg.box.clone().translate(offset),matrix:shifted,faces:null}
  assert(!parts.some(p=>p.name==='Apron'&&touches(moved,p,.00048)))
- return {...summary,patterns:patterns(parts),ends:timberEnds(parts),access:accessFlights(parts),plants:planters(parts),hinges:hinges(parts),negative:'unseated peg rejected'}
+ const litter=fallenLeaves(parts)
+ const drainage=measureQuay(parts)
+ const leaf=parts.find(p=>p.name==='Drift'),gutter=parts.find(p=>p.name==='Limestone runnel')
+ assert(leaf&&gutter)
+ assert.throws(()=>fallenLeaves([...parts,leaf]),/intersecting leaves/)
+ assert.throws(()=>measureQuay(parts.filter(p=>p!==gutter)),/missing chute/)
+ const stone=parts.find(p=>p.name==='Nosing')
+ const trimmed={...stone,box:stone.box.clone()}
+ trimmed.box.max.x-=.022
+ assert.throws(()=>measureQuay(parts.map(p=>p===stone?trimmed:p)),/mortar joint|irregular drain|too narrow|masonry offcuts/)
+ return {...summary,drainage,litter,refused:['duplicate leaf','missing chute','short stone'],brackets:bracketSections(parts),columns:checkPostSections(parts),books:boundVolumes(parts),patterns:patterns(parts),ends:timberEnds(parts),access:accessFlights(parts),plants:planters(parts),hinges:hinges(parts),negative:'unseated peg rejected'}
 }
 
 const fixtureMates={

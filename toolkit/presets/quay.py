@@ -14,7 +14,7 @@ for k,h,rough,metal in [
  ('pottery','#97583f',.66,0),('gold','#ba863e',.32,.9),('rope','#8b704d',.91,0),('shingle','#242f34',.67,.06),
  ('lichen','#394329',.96,0),('fern','#546328',.67,0),('leaves','#697d34',.74,0),('reedleaf','#8f913e',.7,0),
  ('canopy','#322c24',.64,.04),('leather','#382621',.62,.03),('ink','#172226',.61,0),('stamp','#982c23',.56,0),
- ('signboard','#31221b',.58,0),('matte','#39414a',.83,0),('mortar','#413f38',.91,.01),('stonewall','#858686',.73,0)]:
+ ('signboard','#31221b',.58,0),('matte','#39414a',.83,0),('mortar','#858d7b',.901,0),('stonewall','#858686',.73,0)]:
     material(k,h,rough,metal)
 material('linenIndigo','#2b5262',.832,0)
 material('glass','#b8d8da',.17,.03,.21)
@@ -47,12 +47,27 @@ def cube(p,d):
     x,y,z=p;a,b,c=[w*.5 for w in d]
     pts=[(x+i*a,y+j*b,z+k*c) for k in [-1,1] for j in [-1,1] for i in [-1,1]]
     return pts,[(0,1,3,2),(4,5,7,6),(0,2,6,4),(1,3,7,5),(2,3,7,6),(0,1,5,4)]
+def paint_map(tree,name,pix,cs,pos):
+    import struct,zlib
+    # Untagged RGB8. Colour interpretation is explicit on the image
+    # node. Never colour-convert the tangent-space normal channel.
+    word=lambda n:struct.pack('>I',n)
+    chunk=lambda k,d:word(len(d))+k+d+word(zlib.crc32(k+d))
+    file=out/(name+'.png')
+    rows=b''.join([b'\0'+line.tobytes() for line in pix])
+    raw=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',pix.shape[1],pix.shape[0],8,2,0,0,0))
+    file.write_bytes(raw+chunk(b'IDAT',zlib.compress(rows,7))+chunk(b'IEND',b''))
+    im=bpy.data.images.load(str(file),check_existing=False)
+    im.colorspace_settings.name=cs
+    im.pack();im.filepath_raw='//textures/'+file.name
+    node=tree.nodes.new('ShaderNodeTexImage');node.image=im;node.location=pos
+    return node.outputs['Color']
 def heartwood():
     # Four different off-centre cuts of an exposed timber. Each patch is
     # 160 mm wide. More than 18 texels remain outside the finished bevel.
     # Work in millimetres for the saw marks, split widths and bump height.
     # Keep the raw channels local to the Blender job and pack into the source.
-    import numpy as np, struct, zlib
+    import numpy as np
     tile=384
     y,x=np.mgrid[0:tile,0:tile]
     x=(x+.5-tile*.5)*160/tile
@@ -129,23 +144,9 @@ def heartwood():
     for j in range(4):patch(j)
     m=material('Heartwood','#ffffff',.737)
     tree=m.node_tree;bs=tree.nodes.get('Principled BSDF')
-    def encode(name,pix,cs,pos):
-        # Untagged RGB8. Colour interpretation is explicit on the image
-        # node. Never colour-convert the tangent-space normal channel.
-        word=lambda n:struct.pack('>I',n)
-        chunk=lambda k,d:word(len(d))+k+d+word(zlib.crc32(k+d))
-        file=out/(name+'.png')
-        rows=b''.join([b'\0'+line.tobytes() for line in pix])
-        raw=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',pix.shape[1],pix.shape[0],8,2,0,0,0))
-        file.write_bytes(raw+chunk(b'IDAT',zlib.compress(rows,7))+chunk(b'IEND',b''))
-        im=bpy.data.images.load(str(file),check_existing=False)
-        im.colorspace_settings.name=cs
-        im.pack();im.filepath_raw='//textures/'+file.name
-        node=tree.nodes.new('ShaderNodeTexImage');node.image=im;node.location=pos
-        return node.outputs['Color']
-    tree.links.new(encode('heartwood',data,'sRGB',(-630,384)),bs.inputs['Base Color'])
+    tree.links.new(paint_map(tree,'heartwood',data,'sRGB',(-630,384)),bs.inputs['Base Color'])
     nm=tree.nodes.new('ShaderNodeNormalMap');nm.uv_map='UVMap';nm.location=(-337,-125)
-    tree.links.new(encode('heartwood-normal',normal,'Non-Color',(-630,-125)),nm.inputs['Color'])
+    tree.links.new(paint_map(tree,'heartwood-normal',normal,'Non-Color',(-630,-125)),nm.inputs['Color'])
     tree.links.new(nm.outputs[0],bs.inputs['Normal'])
     return m
 def roof_timber(x,high,zmin,L,j,face):
@@ -274,15 +275,47 @@ def awning(xmin,xmax,zmin,zmax,ylo,yhi,close=True):
 box('Embankment',(0,.258,-1.518),(20,1.325,6.526),'moss',.008)['collision']='land'
 box('Sandstone bed',(0,-.441,2.764),(18,.76,2.062),'moss',.017)
 drains=[-5.5,-3.317,-1.134,1.049,3.232,5.415]
-# Saw through the dressed stone.  A real opening to the bed, with eased arrises,
-# cast shadow and a seam extending down the riser. No coloured marks above grade.
-def units(lo,hi):
-    left=lo+.004
-    for q in drains:
-        if q+.021<lo or q-.021>hi:continue
-        if q-.021-left>.019:yield ((left+q-.021)/2,q-.021-left)
-        left=q+.021
-    if hi-left>.024:yield ((left+hi-.004)/2,hi-.004-left)
+# Anchor full-width channels before jointing. Use the intended block centres
+# to retain each stone's finish. Only move saw cuts within a single bay.
+previous_joints=[]
+def course(blanks,row):
+    global previous_joints
+    all_joints=[]
+    bays=list(zip([blanks[0][0]+.004]+[q+.021 for q in drains],
+                  [q-.021 for q in drains]+[blanks[-1][1]-.004]))
+    local=random.Random(cfg['seed']+48302+9843*row)
+    for lo,hi in bays:
+        # Discard offcuts shorter than the arris. Ease the remaining joints
+        # into the available length without propagating a shift past a drain.
+        pieces=[(a,b,prop) for a,b,prop in blanks if min(b-.004,hi)-max(a+.004,lo)>(.020 if a<lo else .019)]
+        n=len(pieces)
+        assert n and hi-lo>.28
+        pitch=.008
+        available=hi-lo-(n-1)*pitch
+        sizes=[local.uniform(.322,.517) for p in pieces]
+        spare=available-.288*n
+        assert spare>0
+        factor=min(1.,.94*spare/max(.0001,sum(s-.288 for s in sizes)))
+        sizes=[.288+factor*(s-.288) for s in sizes]
+        left=lo
+        for i,(a,b,prop) in enumerate(pieces):
+            end=hi
+            if i+1<n:
+                lower=left+sizes[i]+pitch*.5
+                upper=hi-sum(sizes[i+1:])-(n-i-1.5)*pitch
+                target=max(lower,min(upper,b))
+                # Break vertical seams over the immediately preceding course.
+                choices=[target,lower,upper]+[x+e for x in previous_joints for e in (-.158,.158) if lower<=x+e<=upper]
+                def effort(x):
+                    lap=min([.158]+[abs(x-q) for q in previous_joints])
+                    return abs(x-target)+3.7*(.158-lap)
+                cut=min(choices,key=effort)
+                all_joints.append(cut)
+                end=cut-pitch*.5
+            assert end-left>=.288-1.e-8
+            yield ((left+end)*.5,end-left,prop)
+            left=end+pitch
+    previous_joints=all_joints
 # Cut each course from a continuous, mineral-bearing surface. A tile sheet
 # baked joints into unbroken stone. The top and front are now a single
 # chart. One wrap seam lies on the underside. All real saw cuts are retained.
@@ -355,6 +388,11 @@ def dressed_step(center,top,z,w,bevel,row,idx):
     metric=[0.]
     for k in range(n):
         metric.append(metric[-1]+sum(math.dist(q[k],q[(k+1)%n]) for q in rings)/len(rings))
+    # Preserve width around the two turned ends as well as the long face.
+    chart=list(stations)
+    for j,k in [(1,2),(0,1),(-2,-3),(-1,-2)]:
+        side=math.dist((stations[j],rings[j][4][0]),(stations[k],rings[k][4][0]))
+        chart[j]=chart[k]+(-side if j>=0 else side)
     tex=data.uv_layers.active
     scale=cfg['surfaces'][obj.data.materials[0].name][1]*seed.uniform(.943,1.168)
     angle=seed.uniform(.347,.863)*(-1 if seed.random()<.5 else 1)
@@ -367,7 +405,7 @@ def dressed_step(center,top,z,w,bevel,row,idx):
         for loop,idx0 in zip(face.loop_indices,ids):
             x,h,d=verts[idx0]
             k=idx0%n
-            if len(ids)==4:u,v=x,metric[n if wrap and k==0 else k]
+            if len(ids)==4:u,v=chart[idx0//n],metric[n if wrap and k==0 else k]
             else:u,v=d,h
             tex.data[loop].uv=(u0+c*u-s*v,v0+s*u+c*v)
     return obj
@@ -376,28 +414,36 @@ stones=[]
 for r in range(5):
     z=1.464-r*.572
     x=-7.16-rng.random()*.46
+    blanks=[]
     while x<7.08:
         length=rnd(.63,1.27);th=rnd(.083,.108)
         dh=rnd(-.0017,.0017);bevel=rnd(.005,.012)
-        for center,w in units(x,x+length) if r==0 else [(x+length/2,length-.007)]:
-            block=box('Paving stone',(center,F-th/2+dh,z),(w,th,.564),'slate' if r>0 else 'waterside slate',bevel)
-            block['contact']='floor'
-            stones.append((center,z,w*.5-bevel,.282-bevel,F+dh))
+        blanks.append((x,x+length,(th,dh,bevel)))
         x+=length
+    row=course(blanks,-1) if r==0 else [((a+b)*.5,b-a-.007,p) for a,b,p in blanks]
+    for center,w,(th,dh,bevel) in row:
+        # Thicker coping stones close the upper riser below the drip grates.
+        if r==0:th=.154+.25*(th-.095)
+        front=.003 if r==0 else 0.
+        block=box('Paving stone',(center,F-th/2+dh,z+front*.5),(w,th,.564+front),'slate' if r>0 else 'waterside slate',bevel)
+        block['contact']='floor'
+        stones.append((center,z,w*.5-bevel,.282-bevel,F+dh))
 treads=[[] for _ in range(6)]
 for r in range(6):
     top=F-(r+1)*.16+(.006 if r==5 else 0.)
     z=1.75+.34*(r+.5)
     x=-8.47-.777*rng.random()
     box('Riser bed',(0,(top-.284)*.5,z-.018),(16,top+.18,.31),'moss',.004)
+    blanks=[]
     while x<8.17:
         length=rnd(.78,1.83)
         bevel=rnd(.009,.017)
-        for center,w in units(x,x+length):
-            t=dressed_step(center,top,z,w,bevel,r,len(treads[r]))
-            t['step']=r
-            treads[r].append((center,w,bevel))
+        blanks.append((x,x+length,bevel))
         x+=length
+    for center,w,bevel in course(blanks,r):
+        t=dressed_step(center,top,z,w,bevel,r,len(treads[r]))
+        t['step']=r
+        treads[r].append((center,w,bevel))
 # The guide rope wraps around each post, travels between them as a
 # continuous catenary-like lead, then runs out to a short tucked end.
 # The UV chart follows strand pitch along actual arc length. Reuse it on
@@ -524,23 +570,152 @@ for x in [-6.796,-3.792,-2.308,-1.734,1.734,2.482,3.986,6.796]:
     wood('Inner upright',(x,2.579,wall),(.123,3.24,.229),'beam',.007)
     for y in [1.07,3.289]:
         box('Iron hoop',(x,y,wall),(.135,.049,.24),'darkBronze',.003)
+def turned(name,position,profile,material,count,span,start,ring=False):
+    # Keep arc length on the entire outside wall. A box projection has
+    # two discontinuities where an ogee passes through 45 degrees. One
+    # turn is one repeat, independent of the radius of the narrow neck.
+    v=[];f=[];s=[0.]
+    for j,(r,h) in enumerate(profile):
+        if j:
+            a,b=profile[j-1]
+            s.append(s[-1]+math.hypot(r-a,h-b))
+        for i in range(count):
+            t=2*pi*i/count
+            v.append((r*cos(t),h,r*sin(t)))
+    stations=len(profile)
+    for j in range(stations if ring else stations-1):
+        for i in range(count):
+            a=j*count+i;b=j*count+(i+1)%count
+            f.append((a,(a+count)%len(v),(b+count)%len(v),b))
+    sides=len(f)
+    if not ring:
+        # Face texture is confined to the hidden tenon shoulders.
+        f.extend((tuple(range(count)),tuple(reversed(range(len(v)-count,len(v))))))
+    ob=mesh(name,v,f,material,position,smooth=True)
+    dat=ob.data;uv=dat.uv_layers.active.data
+    if ring:
+        s.append(s[-1]+math.hypot(profile[-1][0]-profile[0][0],profile[-1][1]-profile[0][1]))
+    for p in dat.polygons:
+        p.use_smooth=p.index<sides
+        for li in p.loop_indices:
+            n=dat.loops[li].vertex_index
+            row,idx=divmod(n,count)
+            if p.index>=sides:
+                uv[li].uv=(.5+v[n][0]/span,.5+v[n][2]/span)
+                continue
+            u=(idx/count if idx or p.index%count!=count-1 else 1.)
+            at=stations if ring and row==0 and p.index//count==stations-1 else row
+            uv[li].uv=(start[0]-u,start[1]+s[at]/span)
+    ob['radialSegments']=count
+    ob['profileRows']=stations
+    ob['turnSpan']=span
+    return ob
 for x in [-6.4,-5.266,-2.29,2.054,4.72,6.44]:
     z=.948
     box('Column pad',(x,F+.097,z),(.373,.194,.372),'slate',.017)
-    lathe('Lotus foot',(x,F+.188,z),[(.155,0),(.157,.047),(.136,.056),(.12,.093),(.126,.122),(.109,.142)],'cobbles',32)
+    collar=[(.1532,0),(.1558,.0025),(.157,.039),(.156,.0446),(.153,.0478),
+            (.140,.0538),(.135,.0584),(.124,.080),(.1202,.091),(.1209,.1005),
+            (.125,.113),(.126,.119),(.1253,.123),(.1107,.141),(.109,.142)]
+    turned('Lotus foot',(x,F+.188,z),collar,'slate',96,.829,((.513*x)%1,(.784*x)%1))
     depth=3.694-F-.281
-    shaft=lathe('Porch post',(x,F+.281,z),[(.111,0),(.099,depth)],'beam',40)
-    # Wrap one continuous length of wood around the pillar.
-    for p in shaft.data.polygons:
-        for li in p.loop_indices:
-            n=shaft.data.loops[li].vertex_index
-            u=1. if p.index==39 and n%40==0 else (n%40)/40
-            shaft.data.uv_layers.active.data[li].uv=(.773*x-u*.45,(n//40)*depth/1.48)
+    turned('Porch post',(x,F+.281,z),[(.111,0),(.099,depth)],'beam',128,1.48,((.773*x/.45)%1,(.4119*x)%1))
     for y in [1.283,1.318,3.18,3.38]:
         r=.111-.012*(y-F-.281)/depth
-        lathe('Copper band',(x,y,z),[(r-.002,0),(r+.005,0),(r+.007,.002),(r+.007,.022),(r+.005,.024),(r-.002,.024)],'darkBronze',30)
+        band=[(r-.002,0),(r+.00496,0),(r+.0065,.00068),(r+.007,.002),
+              (r+.00693,.022),(r+.00641,.02337),(r+.00497,.024),(r-.002,.024)]
+        turned('Copper band',(x,y,z),band,'darkBronze',84,.701,((.629*x)%1,(.3383*y)%1),True)
     for sg in [-1,1]:
-        wood('Bracket arm',(x+sg*.194,3.398,z),(.584,.113,.109),'blackwood',.006,(0,0,.572*sg))
+        # A continuous ogee cut in the stock rather than a series of
+        # flats. Keep the bearing under the beam and the concealed tail
+        # at the post. The bevel is part of the section. Its side chart
+        # runs from the rear along the moulding, with one hidden join.
+        def cut_curve(points,end,n):
+            a=points[-1];b,c,d=end
+            for i in range(1,n+1):
+                t=i/n;q=1-t
+                points.append(tuple(q**3*a[k]+3*q*q*t*b[k]+3*q*t*t*c[k]+t**3*d[k] for k in range(2)))
+        def ogee(name,points,mid,thick,species,cut):
+            az=.531*sg
+            ca,sa=cos(az),sin(az)
+            n=len(points)
+            inner=[];lengths=[0.]
+            for i in range(n):
+                a=Vector(points[i-1]);b=Vector(points[i]);c=Vector(points[(i+1)%n])
+                l=(b-a).normalized();r=(c-b).normalized()
+                # Intersect the two offset tangents at this station.
+                inner.append(Vector((-l.y-r.y,l.x+r.x))/(1.+l.dot(r)))
+                lengths.append(lengths[-1]+(c-b).length)
+            v=[];f=[];nrm=[]
+            steps=4 if species=='beam' else 3
+            sections=[]
+            for side in (-1,1):
+                for j in (reversed(range(steps+1)) if side<0 else range(steps+1)):
+                    t=j/steps*pi*.5
+                    sections.append((cut*(1-cos(t)),side*(thick*.5-cut+cut*sin(t)),side,t))
+            for inset,z0,side,t in sections:
+                for i,point in enumerate(points):
+                    a,b=Vector(point)+inner[i]*inset
+                    a,b=sg*(a-.296),b-3.412
+                    v.append((ca*a+sa*b,-sa*a+ca*b,z0))
+                    dx,dy=-inner[i].normalized()*cos(t)
+                    nrm.append(xyz((ca*sg*dx+sa*dy,-sa*sg*dx+ca*dy,side*sin(t))))
+            last=(len(sections)-1)*n
+            for k in range(0,last,n):
+                for i in range(n):
+                    a=k+i;b=k+(i+1)%n
+                    f.append((a,b,b+n,a+n))
+            f.extend((tuple(reversed(range(n))),tuple(range(last,last+n))))
+            ob=mesh(name,v,f,species,(x+.296*sg,3.412,z+mid),(0,0,az),smooth=True)
+            data=ob.data;tex=data.uv_layers.active.data;bias=ob['uvOffset']
+            span=cfg['surfaces'][species][1]
+            for poly in data.polygons:
+                for li in poly.loop_indices:
+                    vid=data.loops[li].vertex_index
+                    k,i=divmod(vid,n)
+                    if poly.index>=last:
+                        # Preserve the long axis on both cheeks.
+                        h,w,_=v[vid]
+                        tex[li].uv=(bias+w/span,bias*.31+h/span)
+                    else:
+                        _,z0,side,t=sections[k]
+                        a=lengths[n] if i==0 and poly.index%n==n-1 else lengths[i]
+                        w=side*(thick*.5-cut+cut*t)
+                        tex[li].uv=(bias+w/span,bias*.31+a/span)
+            data.normals_split_custom_set_from_vertices(nrm)
+            ob['filletStations']=n
+            ob['filletRings']=len(sections)
+            return ob
+        outline=[(.063,3.214),(.119,3.214)]
+        cut_curve(outline,((.135,3.214),(.126,3.232),(.136,3.238)),7)
+        cut_curve(outline,((.142,3.242),(.151,3.24),(.153,3.253)),6)
+        cut_curve(outline,((.161,3.305),(.201,3.354),(.279,3.401)),18)
+        cut_curve(outline,((.347,3.442),(.394,3.472),(.47,3.492)),11)
+        cut_curve(outline,((.501,3.5),(.484,3.518),(.505,3.525)),9)
+        cut_curve(outline,((.516,3.529),(.524,3.53),(.524,3.545)),6)
+        outline.extend([(.524,3.584),(.319,3.584)])
+        cut_curve(outline,((.307,3.529),(.186,3.448),(.063,3.447)),15)
+        ogee('Bracket arm',outline,0,.122,'beam',.0046)
+        saved=rng_uv.getstate()
+        bead=[(.111,3.263),(.13,3.263)]
+        cut_curve(bead,((.145,3.321),(.182,3.364),(.266,3.416)),13)
+        cut_curve(bead,((.337,3.46),(.419,3.498),(.483,3.511)),11)
+        bead.append((.488,3.531))
+        cut_curve(bead,((.411,3.521),(.304,3.468),(.233,3.419)),12)
+        cut_curve(bead,((.156,3.366),(.128,3.332),(.111,3.282)),13)
+        for face in (-1,1):
+            ogee('Carved rail',bead,face*.064,.013,'blackwood',.0023)
+        for u,h,r in [(.151,3.404,.015),(.409,3.542,.012)]:
+            point=(x+sg*u,h,z)
+            t=rng_uv.random()
+            section=[(.843*r,-.068),(.933*r,-.0677),(.988*r,-.0668),(r,-.065),
+                     (r,.065),(.988*r,.0668),(.933*r,.0677),(.843*r,.068)]
+            pin=turned('Knee pin',point,section,'blackwood',32,.52,(t,.73*t))
+            rot(pin,(pi*.5,0,0))
+            button=[(.386*r,.066),(.406*r,.068),(.391*r,.0691),(.302*r,.0698),(.167*r,.0703)]
+            for face in (-1,1):
+                stud=turned('Knee rivet',point,button,'darkBronze',24,.34,(.8*t,.3*t))
+                rot(stud,(face*pi*.5,0,0))
+        rng_uv.setstate(saved)
     for k in range(3):
         wood('Bracket block',(x,3.482+.078*k,z),(.316+.198*k,.078,.138+.069*k),'beam',.005)
     wood('Porch tie',(x,3.71,-.81),(.156,.197,3.928),'blackwood',.008)
@@ -768,23 +943,36 @@ def bench(x,z,w,d,h,top='lightwood',base='blackwood',floor=F):
     for xx in [-1,1]:
         u=x+(w/2-.063)*xx
         for y in [floor+h*.394,height-.0644]:wood('Side stretcher',(u,y,z),(.036,.043,d-.096),base,.005)
-def cup(x,y,z,r=.053,liquid=True,mat='china'):
+def cup(x,y,z,r=.053,liquid=True,mat='china',carried=False):
     profile=[(.001,0),(.51,0),(.53,.086),(.48,.134),(.69,.209),(.874,.45),(.962,.783),(1,.89),(.989,.931),(.934,.919),(.922,.79),(.82,.47),(.593,.271),(.1,.153),(.001,.153)]
-    lathe('Teacup',(x,y,z),[(a*r,b*r) for a,b in profile],mat,58)
-    loop('Gilt rim',(x,y+.906*r,z),.98*r,.00135,'gold','xz',56)
-    loop('Celadon foot',(x,y+.098*r,z),.513*r,.00087,'gold','xz',32)
+    segments=120 if carried else 72
+    lathe('Teacup',(x,y,z),[(a*r,b*r) for a,b in profile],mat,segments)
+    loop('Gilt rim',(x,y+.906*r,z),.98*r,.00135,'gold','xz',segments)
+    loop('Celadon foot',(x,y+.098*r,z),.513*r,.00087,'gold','xz',72 if carried else 48)
     if liquid:
         # Physical lip climbing the glazed stoneware. Radial coordinates survive
         # batching and continue to move with the handled cup. One closed centre.
-        levels=[(.192,.696),(.486,.696),(.736,.696),(.849,.696),(.87,.699),(.881,.705),(.894,.725)]
-        v=[(0,.696*r,0)];faces=[]
+        # Use the same radial divisions on both sides of the contact line.
+        # The outermost ring enters the ceramic by a fraction of a mm.
+        levels=[(.192,.696),(.486,.696),(.736,.696),(.849,.696),(.87,.698),(.886,.704),(.896,.713),(.904,.725)]
+        # Leave another 3.1 mm of headroom in the moving vessel.
+        if carried:
+            levels=[(.192,.646),(.416,.646),(.618,.646),(.748,.646),(.826,.646),(.852,.648),(.869,.654),(.881,.663),(.890,.675)]
+        v=[(0,levels[0][1]*r,0)];faces=[]
         for j,(a,b) in enumerate(levels):
-            for i in range(64):
-                t=i*pi/32
+            for i in range(segments):
+                t=i*2*pi/segments
                 v.append((r*a*cos(t),b*r,r*a*sin(t)))
-                x0=1+j*64+i;x1=1+j*64+(i+1)%64
-                faces.append((0,x1,x0) if not j else (x0-64,x1-64,x1,x0))
+                x0=1+j*segments+i;x1=1+j*segments+(i+1)%segments
+                faces.append((0,x1,x0) if not j else (x0-segments,x1-segments,x1,x0))
         tea=mesh('Tea',(v),faces,'tea',(x,y,z),smooth=True)
+        # A concave open disc has no 'outside' for the solid winding pass.
+        # The free interface must face the air in both Cycles and glTF.
+        if tea.data.vertices[0].normal.z<0:
+            tea.data.flip_normals()
+            tea.data.update()
+        assert max(v.normal.z for v in tea.data.vertices)>.99
+        assert min(v.normal.z for v in tea.data.vertices)>.0
         uv=tea.data.uv_layers.active
         for i,loop_id in enumerate(tea.data.loops):
             u,b,w=v[loop_id.vertex_index];uv.data[i].uv=(.5+.54*u/r,.5-.54*w/r)
@@ -792,7 +980,8 @@ def cup(x,y,z,r=.053,liquid=True,mat='china'):
         for i in range(3):
             d=2.167+.093*i+.3*sin(4.7*x)
             rad=r*(.0141-.00246*i)
-            ball('Infusion bead',(x+cos(d)*.841*r,y+.697*r,z+sin(d)*.841*r),(rad,.44*rad,rad),'tea',9,5)
+            edge=.828 if carried else .841
+            ball('Infusion bead',(x+cos(d)*edge*r,y+(levels[0][1]+.001)*r,z+sin(d)*edge*r),(rad,.44*rad,rad),'tea',9,5)
 def pot(x,y,z,r=.085,mat='earthenware'):
     # Thrown clay. The top of the body returns down the inner wall. The lid
     # seats on its own flange with a daylight joint, a shoulder, and a vent.
@@ -858,7 +1047,7 @@ def pot(x,y,z,r=.085,mat='earthenware'):
     for dx,h,rw in [(.801,1.077,.133),(.939,.36,.159)]:
         ball('Handle pad',(x+dx*r,y+h*r,z),(rw*r,.093*r,.103*r),mat,29,11)
 def tray(x,y,z):
-    wood('Tea boat',(x,y+.018,z),(.528,.035,.334),'blackwood',.008)
+    wood('Tea boat',(x,y+.018,z),(.528,.036,.334),'blackwood',.008)
     for dz in [-.149,.149]:wood('Lip',(x,y+.043,z+dz),(.529,.03,.028),'beam',.004)
     for dx in [-.247,.247]:wood('Lip',(x+dx,y+.043,z),(.029,.03,.333),'beam',.004)
     for j in range(9):wood('Tea slat',(x,y+.037,z+(j-4)*.03),(.477,.011,.026),'lightwood',.002)
@@ -1155,22 +1344,246 @@ def tea_counter(bounds):
             rod('Counter peg',(x,F+.662,z-sg*.006),(x,F+.662,z+sg*.004),.005,'darkBronze',12,.0043)
 tea_counter(G['counter'])
 bench(-4.128,.393,.354,.354,.74)
-bench(-.1,-.36,.358,.326,.47)
+bench(-.1,-.455,.358,.316,.435)
 bx,by,bz=G['bowl']
-bench(bx,bz-.044,.29,.301,by-.012,'beam')
+# A turned blackwood tea stand. The load of the saucer goes through
+# the tenon, not through the gilded rail. The ring foot widens at floor
+# level to prevent tipping without putting a square corner in the sleeve.
+th=by-.012
+lathe('Tea stand',(bx,F,bz),[
+    (.0001,0),(.125,0),(.128,.004),(.128,.012),(.124,.017),(.115,.02),
+    (.114,.026),(.109,.030),(.091,.031),(.064,.039),(.054,.046),
+    (.051,.052),(.053,.057),(.051,.061),(.043,.063),(.038,.075),
+    (.035,.092),(.032,.095),(.032,.122),(.028,.126),(.026,th-.13),
+    (.029,th-.122),(.035,th-.117),(.035,th-.101),(.031,th-.097),(.036,th-.088),
+    (.041,th-.068),(.054,th-.052),(.072,th-.044),(.078,th-.04),
+    (.078,th-.036),(.072,th-.032),(.072,th-.023),(.089,th-.02),
+    (.091,th-.015),(.091,th-.009),(.09,th-.007),(.092,th-.003),
+    (.09,th),(.0001,th)],'blackwood',60)
+for u,r in [(.014,.1257),(.115,.032),(th-.112,.035),(th-.039,.078),(th-.006,.0905)]:
+    loop('Turned bead',(bx,F+u,bz),r,.0017,'darkBronze','xz',48)
+for j in range(12):
+    a=j*pi/6
+    rod('Canelure',(bx+.031*cos(a),F+.121,bz+.031*sin(a)),
+        (bx+.026*cos(a),F+th-.123,bz+.026*sin(a)),.0021,'beam',8,.00188)
 rod('Saucer',(bx,F+by-.012,bz),(bx,F+by,bz),.072,'china',32,.083)
 loop('Foot ring',(bx,F+by-.001,bz),.081,.003,'celadon','xz',39)
 teaBowl=group('TeaBowl',(bx,F+by,bz))
 topCup=len(scene.objects)
-cup(bx,F+by,bz,.062,True,'celadon')
+cup(bx,F+by,bz,.062,True,'celadon',carried=True)
 attach(teaBowl,topCup)
 tray(.955,F+.74,.438)
 cup(.596,F+.74,.279,.057,True,'celadon')
-# Bound ledger and one Peking fan at the end of the counter.
-for j in range(3):
-    wood('Ledger',(1.311,F+.747+.016*j,.45),(.186,.015,.291),'linen' if j==1 else 'ink',.003,(0,.065*j,0))
-    for i in range(4):
-        rod('Stitch',(1.221,F+.755+.016*j,.345+.066*i),(1.242,F+.755+.016*j,.345+.066*i),.0021,'linen')
+def register_cover():
+    # Millimetres in the cover plane, 3 texels/mm, including a margin
+    # around the turned edge for minification. No external typeface.
+    import numpy as np
+    gen=np.random.default_rng(31409+cfg['seed'])
+    y,x=np.mgrid[:840,:540]
+    x=(x+.5)/3-90
+    y=(y+.5)/3-140
+    def s(a):return np.clip(a,0,1)
+    def mix(a,b,t):return a+(b-a)*s(t)[...,None]
+    def mottled(k):
+        # Dry indigo dye pools in the weft, cotton slubs, and on the fold.
+        lines=gen.normal(0,1,(y.shape[0],1))
+        return (np.sin(x*2.69+y*.009+k)+np.cos(1.02*y-x*.037+k))*.23+.29*lines
+    t=gen.normal(0,1,x.shape)
+    fibres=t+.61*gen.normal(0,1,(1,x.shape[1]))+.85*mottled(2)
+    d=np.minimum(84-abs(x),134-abs(y))
+    fade=np.exp(-np.maximum(d,0)/4.2)*(.54+.31*np.sin(.21*x-.036*y)+.064*fibres)
+    wear=s((1.3-d+.36*t)*.82)
+    wash=np.cos(x*.07+np.sin(y*.05))*np.sin(y*.026)-.65*np.sin(y*.15+x*.048)
+    fold=np.exp(-((x-61.9)/.91)**2)
+    dye=np.array([31.,58.,75.])+(4.5*fibres+3.6*wash-8.1*fold)[...,None]
+    dye=mix(dye,np.array([167.,151.,120.]),.29*fade+.53*wear+.12*np.exp(-((x-64.2)/1.03)**2))
+    # A thin gilt rule stops at the binding crease, with slight ink losses.
+    rule=np.minimum(125-abs(y),67.8-abs(x+7.3))
+    gilt=(s((.44-np.abs(rule))*3)+.7*s((.25-np.abs(rule-1.82))*3))*s(.71+.19*wash+.23*t)
+    dye=mix(dye,np.array([186.,151.,86.]),gilt)
+    # A spray of two-colour willow leaves printed in the right-hand corner.
+    for i in range(5):
+        length=59+13*i
+        a=.22*i
+        dist=48-i*7.7+np.cos(.023*y+a)*9.-x
+        k=s(.8-abs(dist))*s((y-115+length)/21)*s(117-y)
+        for j in range(6+i):
+            v=110-(j+1)*(length-8)/(6+i)
+            z=(v-y)/gen.uniform(12,23)
+            side=(-1)**(j+i)
+            wd=np.maximum(0,np.sin(np.pi*s(z)))**.73
+            blade=(dist-side*(z*gen.uniform(4,9)+wd*2.2))
+            k=np.maximum(k,s(wd*gen.uniform(1.35,2.2)-abs(blade)))
+        dye=mix(dye,np.array([105.,143.,148.]),k*s(.31-.035*i+.045*fibres))
+    # Hand-cut paper strip with a ruled frame and a vermilion mark.
+    u=x+47.3+.0023*y
+    v=y+52.3
+    l=np.minimum(19.6-abs(u),58.1-abs(v))
+    card=np.array([222.,208.,168.])+(5.3*fibres+3.1*wash-21*np.exp(-np.maximum(l,0)*.54))[...,None]
+    rule=s((.53-abs(l-2.25))*2.9)+.72*s((.32-abs(l-3.45))*2.93)
+    card=mix(card,np.array([106.,62.,41.]),rule*s(.9+.15*t))
+    def character(strokes,where,size):
+        b=np.zeros(x.shape)
+        scale=size/100.
+        # Only rasterise the local rectangle swept by each brush segment.
+        for stroke in strokes:
+            xyz=np.array(stroke).reshape((-1,3))
+            p=(xyz-[50,50,0])*scale+[0,where,0]
+            for f,g in zip(p,p[1:]):
+                xl=max(0,int(3*(90-47.3+min(f[0],g[0])-3.25)))
+                xr=min(x.shape[1],int(3*(90-47.3+max(f[0],g[0])+3.25)))
+                yl=max(0,int(3*(140+min(f[1],g[1])-3.25)))
+                yr=min(x.shape[0],int(3*(140+max(f[1],g[1])+3.25)))
+                dst=np.s_[yl:yr,xl:xr]
+                dx=u[dst]-f[0];dy=y[dst]-f[1]
+                ex,ey,dr=g-f
+                q=s((dx*ex+dy*ey)/(ex*ex+ey*ey))
+                r=.5*(f[2]+dr*q)
+                b[dst]=np.maximum(b[dst],s(.51+3*(r-np.hypot(dx-q*ex,dy-q*ey))))
+        return b
+    tea=[
+        [12,22,1.8,17,23,6.13,41,22,3.51,78,17,5.6,88,18,4.6,85,20,1.22],
+        [30,9,3,35,13,7,35,29,5.6,36,34,1],
+        [63,5,2.4,67,10,7.2,62,21,5,58,29,.95],
+        [46,28,4.4,50,30,7,39,42,6.5,23,53,5.7,7,59,.58],
+        [50,30,1.2,61,39,3.89,76,46,6.5,88,49,8.5,95,50,.81],
+        [24,63,1.18,29,63,6.3,56,59,4,70,57,5.7,75,59,4.4,71,60,.7],
+        [45,46,2,51,50,8.7,50,59,6.7,49,80,7.1,47,91,6.9,36,85,.67],
+        [34,68,3.42,35,71,6.9,26,79,6.8,13,86,.54],
+        [60,69,.85,70,72,5.56,79,79,8.1,78,83,3.41,73,81,.61]]
+    record=[
+        [16,7,2,27,14,9,27,18,4,21,17,1],
+        [5,28,1,12,29,6,34,25,7,43,26,4,36,27,1],
+        [12,41,2,18,42,5,34,39,6,38,40,1],
+        [13,54,1,19,55,5,34,52,6,40,53,2],
+        [13,66,2,17,71,7,18,89,6,16,94,2],
+        [17,69,2,30,65,5,37,65,8,36,71,6,34,87,6,31,88,1],
+        [18,86,3,27,83,6,34,82,3],
+        [46,20,1,53,21,6,78,16,5,84,18,9,80,25,6,76,46,8,74,51,1],
+        [48,47,1,54,49,6,68,46,5,79,45,7,82,47,1],
+        [51,46,2,54,54,8,51,76,6,53,85,7,64,88,7,83,87,9,91,84,8,89,72,3,89,63,1]]
+    ink=np.maximum(character(tea,-83,30.3),character(record,-49.4,29.6))
+    card=mix(card,np.array([31.,29.,24.]),ink*s(1+.055*t))
+    seal=np.minimum(7.1-abs(u-.52),7.2-abs(y+16.2))
+    cut=character([[16,16,9,31,25,11],[15,36,9,30,43,9],[17,84,11,34,54,8],
+            [45,22,9,86,22,9],[68,22,10,68,78,10,48,78,9]],-16.2,12.)
+    red=s(.42+3*seal)*(1-s((seal-.61)*3)*s((1.4-seal)*3))*(1-cut)
+    card=mix(card,np.array([159.,47.,28.]),red*s(.9+.16*t))
+    pixels=mix(dye,card,s(.5+3*l+.33*t))
+    m=material('Bookcloth','#ffffff',.841)
+    tree=m.node_tree
+    col=paint_map(tree,'bookcloth',np.uint8(np.clip(np.rint(pixels),0,255)),'sRGB',(-587,247))
+    tree.links.new(col,tree.nodes['Principled BSDF'].inputs['Base Color'])
+def bindings():
+    # Local coordinates in millimetres. Paper block, turned covers, punched
+    # channels and both routes of cord share the same pivot in every book.
+    register_cover()
+    material('Rice paper','#dcc9a1',.89)
+    material('Signatures','#b29b70',.93)
+    holes=(-109.,-36.,37.,110.)
+    xs=[-84.,-82.,-79.,59.8,62.1,64.1,67.8,70.,73.,76.,79.,82.,84.]
+    zs=[-134.,-132.,-129.]+[v+i for v in holes for i in (-4.5,-1.5,1.5,4.5)]+[129.,132.,134.]
+    origin=74.5
+    X=len(xs)-1;Z=len(zs)-1
+    def boundary(i,j,w,h):
+        return ([(i+k,j) for k in range(w)]+[(i+w,j+k) for k in range(h)]
+                +[(i+w-k,j+h) for k in range(w)]+[(i,j+h-k) for k in range(h)])
+    rim=boundary(0,0,X,Z)
+    def pressed(x):
+        if x<=59.8:return 0.
+        if x<=62.1:return .49
+        if x<=64.1:return .74
+        return 1.42
+    y=F+.74
+    for j,(cx,cz,yaw,th,tint) in enumerate([
+      (1.328,.451,-.027,15.6,'ink'),(1.323,.457,.015,14.8,'linen'),(1.331,.448,.052,15.5,'linenIndigo')]):
+        g=group('Tea register',(cx,y,cz),False)
+        rot(g,(0,yaw,0))
+        y+=th*.001
+        vs=[];ff=[];tags=[]
+        def vertex(x,h,z):
+            vs.append((x*.001,(h+(1-2*h/th)*pressed(x))*.001,z*.001))
+            return len(vs)-1
+        def face(loop,kind):
+            ff.append(tuple(loop));tags.append(kind)
+        def wall(a,b,mat):
+            for i in range(len(a)):face([a[i-1],a[i],b[i],b[i-1]],mat)
+        def edge(i,k,h,inset):
+            x,z=xs[i],zs[k]
+            a=(1 if i==0 else -1 if i==X else 0)
+            b=(1 if k==0 else -1 if k==Z else 0)
+            # Corners roll over. Deckle is strongest on the free fore edge.
+            rad=.92 if a and b else .0
+            x+=a*(rad+inset)
+            z+=b*(rad+inset)
+            return vertex(x,h,z)
+        rings=[];eyes=[]
+        for h in [0.,th]:
+            mask={(i,k) for i in (8,9) for m in range(4) for k in (4+m*4,5+m*4)}
+            p={(i,k):edge(i,k,h,.26) for i in range(X+1) for k in range(Z+1) if (i,k) not in mask}
+            for i in range(X):
+                for k in range(Z):
+                    if 7<=i<10 and 3<=k<19 and (k-3)%4!=3:continue
+                    face([p[i,k],p[i,k+1],p[i+1,k+1],p[i+1,k]],3 if j==2 and h else 0)
+            rings.append([p[t] for t in rim])
+            loops=[]
+            for n,z in enumerate(holes):
+                shell=boundary(7,3+n*4,3,3)
+                a=[p[t] for t in shell]
+                ring=[]
+                for i,k in shell:
+                    ang=math.atan2(zs[k]-z,xs[i]-origin)
+                    ring.append(vertex(origin+1.09*cos(ang),h,z+1.09*sin(ang)))
+                wall(a,ring,3 if j==2 and h else 0)
+                loops.append(ring)
+            eyes.append(loops)
+        for lo,hi in zip(*eyes):wall(lo,hi,2)
+        # Edge relief between adjacent folded gatherings, shared boundaries.
+        layers=[(.22,0,0),(.95,.06,0),(1.17,.85,0)]
+        for k in range(7):
+            level=1.24+(th-2.49)*(k+1)/7
+            layers.extend([(level-.23,.56+.19*sin(k*4.8+j),1),(level,.83+.11*cos(j+k),2)])
+        layers.extend([(th-.94,.07,0),(th-.21,0,0)])
+        last=rings[0]
+        for h,d,m in layers:
+            ring=[edge(i,k,h,d+d*.223*sin(1.05*k+1.21*h+j+3.31*i)) for i,k in rim]
+            wall(last,ring,m)
+            last=ring
+        wall(last,rings[1],0)
+        ob=mesh('Ledger',vs,ff,tint)
+        ob.parent=g
+        data=ob.data
+        for mat in ['Rice paper','Signatures','Bookcloth']:data.materials.append(mats[mat])
+        uv=data.uv_layers.active.data
+        for pol,tag in zip(data.polygons,tags):
+            pol.material_index=tag
+            if tag==3:
+                for k in pol.loop_indices:
+                    xx,yy,_=data.vertices[data.loops[k].vertex_index].co
+                    uv[k].uv=(xx/.180+.5,yy/.280+.5)
+        ob['bindingHoles']=len(holes)
+        # Keep the thread within the depressed binding, clear of both flat
+        # bearing faces. A second thread returns along the spine and ends.
+        hi=th-1.12;lo=1.12
+        def sew(points,rad):
+            o=path('Stitch',[[a*.001,b*.001,c*.001] for a,b,c in points],rad*.001,
+                'lacquer' if j==1 else 'linen',True,8)
+            o.parent=g
+        for z in holes:
+            loop=[(74.85,hi-.82),(74.96,hi-.24),(75.8,hi),(83.36,hi),
+               (84.,hi-.13),(84.31,hi-.51),(84.35,hi-1.1),(84.35,lo+1.1),
+               (84.31,lo+.51),(84.,lo+.13),(83.36,lo),(75.8,lo),(74.96,lo+.24),(74.85,lo+.82)]
+            sew([(a,b,z) for a,b in loop],.43)
+        for a,b in zip([-134.]+list(holes),list(holes)+[134.]):
+            x=74.08
+            pp=[]
+            for z,d,top,bot in [(a,1,hi,lo),(b,-1,lo,hi)]:
+                z=z-.35*d if abs(z)>132 else z+.405*d
+                pp.extend([(x,top-1.1*d,z),(x,top-.38*d,z+.07*d),(x,top,z+.89*d),
+                           (x,bot,z+.89*d),(x,bot+.38*d,z+.07*d),(x,bot+1.1*d,z)])
+            # Traverse the first bend upwards, then the second downwards.
+            sew(pp[3:6]+pp[:3]+pp[9:12]+pp[6:9],.369)
+bindings()
 for x,z,r,h in [(-5.486,-.409,.298,.375),(1.991,-.683,.261,.431),(4.418,.488,.259,.361),(-1.638,-.643,.167,.242),(-2.06,-1.937,.177,.252),(-5.921,1.482,.244,.334)]:
     # Set a foot ring on the tallest flat portion under its circumference.
     floorY=F-.0005 if z< -1.17 else max(level for cx,cz,w,d,level in stones
@@ -1181,6 +1594,50 @@ for x in [-5.086,3.151]:
     tray(x,F+.726,-3.226)
     for xx in [x-.448,x+.448]:
         for z in [-2.414,-4.112]:bench(xx,z,.387,.33,.435)
+# Group the stock at arm's reach. Preserve every original seed draw, including
+# material-grain draws in tea_caddy. This keeps the remainder of the quay fixed.
+stock_ranges=[]
+def shelf_layout(bay,j,stock):
+    # Horizontal support is measured from the inner edges of the two posts.
+    local=random.Random(cfg['seed']+41809*bay+907*j)
+    roll=local.uniform
+    if j==0:
+        # Two tied parcels already occupy these footprints. Place the six
+        # caddies in the remaining spans without disturbing their bindings.
+        spans=[(-.922,.019),(.313,1.232)]
+        for (left,right),start in zip(spans,[0,3]):
+            group=stock[start:start+3]
+            widths=[v[2]*2+.035 for v in group]
+            free=right-left-sum(widths)
+            assert free>=0
+            anchor=left+free*roll(.03,.52)
+            for v,width in zip(group,widths):
+                v[4]=anchor+width*.5
+                anchor+=width+free*.172
+    else:
+        groups=local.choice([(1,2,3),(2,1,1,2),(3,2,1),(2,2,2),(1,3,2),(2,4),(2,1,3)])
+        # Neighbouring tins are used in pairs. Small gaps within groups
+        # leave room for the wider lids, knots and a fingertip.
+        divs=set(sum(groups[:k]) for k in range(1,len(groups)))
+        space=2.456-sum(v[2]*2+.034 for v in stock)
+        weights=[roll(.11,.49)]+[roll(.43,1.2) if k in divs else roll(.008,.054) for k in range(1,6)]+[roll(.09,.463)]
+        start=-1.228
+        for h1,v in enumerate(stock):
+            start+=space*weights[h1]/sum(weights)+v[2]+.017
+            v[4]=start
+            start+=v[2]+.017
+    last=-1.249
+    parcels=[(-1.062,.105),(.166,.105)] if j==0 else []
+    for centre,radius in sorted(parcels+[(v[4],v[2]+.016) for v in stock]):
+        if centre-radius<last or centre+radius>1.249:raise ValueError('shelf clearance')
+        last=centre+radius
+    for i,h,r,m,u in stock:
+        # The cabinet has a 357 mm board. Keep the largest lid forward of
+        # the rear joinery and the foot entirely on the board.
+        a=roll(-4.678+r,-4.382-r)
+        assert -4.696<a-r-.016 and a+r+.016< -4.3615
+        stock_ranges.append((bay,j,i,u,a,r,h))
+        yield i,h,r,m,u,a
 def tea_caddy(u,y,a,r,h,m,i,j,bay):
     # Profiles rolled on a wheel. The lower and upper closures sit on the
     # shelf and shoulder respectively. A separate local RNG keeps the lighting,
@@ -1188,15 +1645,20 @@ def tea_caddy(u,y,a,r,h,m,i,j,bay):
     choice=random.Random(cfg['seed']+i+32*j+907*bay)
     pick=choice.uniform
     saved_uv=rng_uv.getstate()
-    group=(2*i+j*3+bay)%5
+    group=choice.randrange(5)
     ceramic=group in (0,3)
+    wrapped=not ceramic and (i*3+bay*11+j*17)%7 in (0,2,5)
+    wrapped=wrapped and (i+j*2)%3!=0
+    pattern=choice.choice([0,0,1,2,3,3])
+    seal=(i+3*j+5*bay+choice.randrange(3))%6+pattern*6
     base=y+.0335
-    H=h-.0335
-    lip=r*(.816 if ceramic else (.919 if group==2 else 1.013))
+    H=(h-.0335)*choice.choice([.888,1.,1.068,1.142,1.377])
+    H=max(.141,min(.347,H))
+    lip=r*(pick(.671,.856) if ceramic else (.981 if group==2 else 1.013))
     foot=r*(.864 if ceramic else .992)
     n=36
     step=2*pi/n
-    angle=pick(-.42,.416)+.064*sin(u*.83)
+    angle=pick(-.712,.578)+.104*sin(u*.83)+choice.choice([.0,0.,.0,-.3,.16,.94])
     def spun(name,rows,finish):
         pts=[(rr*sin(step*t),v,rr*cos(step*t)) for v,rr in rows for t in range(n)]
         fs=[(k+t,k+(t+1)%n,k+n+(t+1)%n,k+n+t) for k in range(0,len(pts)-n,n) for t in range(n)]
@@ -1205,9 +1667,9 @@ def tea_caddy(u,y,a,r,h,m,i,j,bay):
         for f in obj.data.polygons:
             if len(f.vertices)>4:f.use_smooth=False
         return obj
-    shoulder=H-.015 if ceramic else H-.007
+    shoulder=H-min(.044,.202*H) if ceramic else H-.007
     barrel=[(.0042,foot-.001),(.009,foot+.001),(.017,r-.001),(.021,r),(shoulder-.008,r),(shoulder,r-.0005)]
-    if ceramic:barrel.extend([(H-.009,r*.968),(H-.004,r*.839)])
+    if ceramic:barrel.extend([(shoulder+.0053,r*.983),(H-.011,r*.55+lip*.45),(H-.006,lip+.0029),(H-.004,lip-.0029)])
     barrel.extend([(H-.002,lip-.004),(H,lip-.004)])
     spun('Tea caddy',barrel,m)
     spun('Caddy shoe',[(0,foot-.0023),(.0004,foot+.0002),(.0022,foot+.0014),(.0059,foot+.0012),(.007,foot-.0004)],m if ceramic else 'darkBronze')
@@ -1216,15 +1678,57 @@ def tea_caddy(u,y,a,r,h,m,i,j,bay):
     spun('Tea lid',[(H-.001,lip-.0027),(H,lip+.001),(H+.0028,lip+.0021),(H+rise-.003,lip+.0012),(H+rise,lip-.0021)],cap)
     spun('Lid lip',[(H+rise-.0007,lip-.003),(H+rise+.001,lip-.002),(H+rise+.0021,lip-.0067),(H+rise+.0017,lip-.01)],'copper' if (i+j)%4==1 else cap)
     spun('Neck thread',[(shoulder-.0087,r-.00035),(shoulder-.008,r+.00055),(shoulder-.0057,r+.00063),(shoulder-.0054,r-.00029)],'gold' if not ceramic else 'slip')
-    if (i+j)%3==0 or ceramic:
+    if not wrapped and ((i+j)%3==0 or ceramic):
         knob=r*(.196 if ceramic else .233)
         spun('Tea cork',[(H+rise+.0008,knob*.81),(H+rise+.0053,knob*.718),(H+rise+.0131,knob*1.032),(H+rise+.0174,knob*.992),(H+rise+.02,knob*.631)],m if ceramic else 'blackwood')
+    # The crimped cap has an actual return, a rolled tie and a sealed top.
+    # Coordinates are in the same local cylindrical section as the lid.
+    if wrapped:
+        count=64
+        height=H+rise+.00228
+        edge=lip+.00304
+        def hem(t):
+            a1=.00056*sin(16*t+i)+.00028*sin(9*t+j*.714)+.0002*sin(22*t+j)
+            return a1
+        def wrap_surface(layer):
+            rows=[]
+            for b in range(count):
+                t=b*2*pi/count
+                fold=hem(t);rag=.0032*sin(6*t+u)+.0012*cos(13*t+j)
+                rings=[(height-.0311+rag,edge+.0041+3.94*fold),(height-.019,edge+.00144+1.53*fold),
+                       (height-.0146,edge+.00073+.53*fold),(height-.009,edge+.0015+fold),
+                       (height-.003,edge+.00084+fold),(height-.0003,edge-.001+fold),
+                       (height+.00025,edge-.0053+.6*fold)]
+                yy,rr=rings[layer]
+                rows.append((rr*sin(t),yy,rr*cos(t)))
+            return rows
+        folds=[v for k in range(7) for v in wrap_surface(k)]
+        sides=[(k+t,k+(t+1)%count,k+count+(t+1)%count,k+count+t) for k in range(0,count*6,count) for t in range(count)]
+        sides.append(tuple(range(6*count,7*count)))
+        paper=choice.choice(['linen','selvedge','damask','linenIndigo','linen'])
+        cloth=mesh('Pleated cover',folds,sides,paper,(u,base,a),(0,angle,0),smooth=True)
+        cloth.data.polygons[-1].use_smooth=False
+        thread=choice.choice(['flax','gold','ruby','flax'])
+        yr=height-.0146
+        for shift in [0.,.00213]:
+            rope=[(u+(edge+.00171+.54*hem(t))*sin(t+angle),base+yr+shift+.00042*sin(2*t+j),a+(edge+.00171+.54*hem(t))*cos(t+angle)) for t in [b*2*pi/count for b in range(count)]]
+            path('Waxed string',rope,.00122,thread,True,5)
+        centre=angle+.311
+        def to_slot(d,v,pr):
+            phi=centre+d/(edge+pr)
+            return (u+(edge+pr)*sin(phi),base+yr+v,a+(edge+pr)*cos(phi))
+        for direction in [-1,1]:
+            tie=[to_slot(direction*x,h,z) for x,h,z in [(0,.001,.0015),(.003,.004,.0032),(.006,.002,.0037),(.002,-.0018,.0041),(.0008,-.006,.0044),(.0028,-.017,.0086),(.006,-.029,.0092)]]
+            path('Knot ends',tie,.00137,thread,False,5)
     # Conform every sliver of paper to the actual chord, including a cut
     # part-way along the last face. A flat quad leaves both corners floating.
-    labelH=min(.092,H-.051)*pick(.823,1.)
-    mid=(.021+shoulder-.009)*.5+pick(-.0031,.0031)
+    ceiling=min(shoulder-.013,H-.02 if wrapped else H)
+    labelH=min([.104,.084,.081,.132][pattern],ceiling-.0283)*pick(.802,1.)
+    mid=pick(.024+labelH*.5,ceiling-labelH*.5)
+    labelWidth=min(r*1.237,labelH*[.579,1.108,1.324,.491][pattern])
+    tilt=pick(-.034,.045)
     for name,layer,extra,finish in [('Paper label',.00019,.00124,'linen'),('Tea scroll',.00051,0.,'lime')]:
-        hw=(labelH*.293+extra)/(step*r)
+        hw=(labelWidth*.5+extra)/(step*r)
         hh=labelH*.5+extra
         steps=[-hw]+list(range(-int(hw),int(hw)+1))+[hw]
         pts=[];faces=[];uv=[]
@@ -1235,11 +1739,11 @@ def tea_caddy(u,y,a,r,h,m,i,j,bay):
             q=(1.-f)*cos(step*s)+f*cos(step*(s+1))
             for d in [-1,1]:
                 bulge=layer+.000071*sin(step*w*9.7+i+d*j+.775)
-                pts.append(((r+bulge)*p,mid+d*hh,(r+bulge)*q))
+                pts.append(((r+bulge)*p,mid+d*hh+w*step*r*tilt,(r+bulge)*q))
                 uv.append((.5+.5*w/hw,.5+.5*d))
             if t:faces.append((2*t-2,2*t,2*t+1,2*t-1))
         ob=mesh(name,pts,faces,finish,(u,base,a),(0,angle,0),smooth=True)
-        if name=='Tea scroll':ob['seal']=(i*3+j*5+bay*7+i//3+j//2)%6
+        if name=='Tea scroll':ob['seal']=seal
         uv0=ob.data.uv_layers.active
         for k,v in enumerate(ob.data.loops):uv0.data[k].uv=uv[v.vertex_index]
 
@@ -1255,12 +1759,14 @@ for bay,x in enumerate([-4.137,.203,4.685]):
     for j in range(4):
         y=F+.262+.569*j
         wood('Shelf',(x,y,-4.54),(2.64,.067,.357),'beam',.006)
+        stock=[]
         for i in range(8):
-            u=x-1.062+i*.307+.031*sin(i*12.89+j*3.7+x*2.16)
             if (i+j)%4==0:continue
             h=rnd(.169,.281);r=rnd(.072,.119)
-            a=-4.511+.032*sin(i*4.121+j*2.1+x*3.16)
-            tea_caddy(u,y,a,r,h,rng.choice(['ink','lacquer','pottery','earthenware']),i,j,bay)
+            material_pick=rng.choice(['ink','lacquer','pottery','earthenware'])
+            stock.append([i,h,r,material_pick,0.])
+        for i,h,r,m,u,a in shelf_layout(bay,j,stock):
+            tea_caddy(x+u,y,a,r,h,m,i,j,bay)
         if j==0:
             for u in [x-1.062,x+.166]:
                 size=.93+.069*sin(10.477*u)
@@ -2024,6 +2530,61 @@ for x,post in [(-6.366,-6.4),(6.341,6.44)]:
         rod('Saddle stud',(x,y,1.107),(post+dx*.471,y,1.029),.011,'darkBronze',12)
         rod('Saddle pin',(x,y,1.179),(x,y,1.188),.0076,'darkBronze',9)
         rod('Saddle head',(x,y,1.187),(x,y,1.193),.009,'copper',6)
+# Cut the bedding and the small chute as one continuous run. Each piece has
+# a hollow section, solid cheeks under both stones and a 7 mm fall. Ends
+# overlap inside the wall. Reset the surface RNG after the separate work.
+cfg['surfaces']['mortar']=[cfg['surfaces']['slate'][0],.425,.879]
+def flute(q,y,z,v,upright):
+    # (transverse distance, inward offset), from left to right.
+    section=[(-.026,.001),(-.023,.0003),(-.019,0.),(-.016,.0014),
+             (-.014,.0039),(-.011,.0068),(-.0071,.0089),(-.0037,.00988),
+             (0.,.01021),(.0041,.00995),(.0078,.0087),(.011,.0069),
+             (.014,.004),(.016,.0012),(.019,0.),(.023,.00019),(.026,.001),
+             (.026,.018),(-.026,.018)]
+    depth=.154 if v==5 else .16
+    count=len(section)
+    vs=[];fs=[]
+    local=random.Random(cfg['seed']+204883+8431*v+int((q+7)*2000)+int(upright))
+    if upright:along=[-.039,-.015,.028,.072,depth-.068,depth-.053,depth-.044,depth-(.025 if v==0 else .0307)]
+    else:along=[-.025,.002,.049,.117,.171,.214,.263,.306,.323,.328,.331,.333]
+    for i,k in enumerate(along):
+        for j,(x,inset) in enumerate(section):
+            # Rubbed shoulders, fine tool chatter and a rounded drop lip.
+            e=local.uniform(-.00048,.00048) if 1<j<count-3 else 0.
+            if upright:
+                front=.00665 if v==0 else -.006
+                # Seat the head in the underside of the previous chute.
+                # The centre trough stays open over the bend.
+                notch=min(.00965,inset*.946) if i==len(along)-1 and v else 0.
+                vs.append((x,k-notch,front-inset+e))
+            else:
+                curl=[.0007,.0027,.0054][i-9] if i>=9 else 0.
+                vs.append((x,-.016-.007*k/.34-inset+e-curl,k))
+            if i:
+                a=i*count+j
+                b=i*count+(j+1)%count
+                fs.append((a-count,b-count,b,a))
+    fs+=[tuple(reversed(range(count))),tuple(range(len(vs)-count,len(vs)))]
+    mark='Damp backing' if upright else 'Limestone runnel'
+    m=mesh(mark,vs,fs,'mortar',(q,y,z))
+    # Use developed length around the curved groove. The only longitudinal
+    # seam is buried in the left cheek. End faces get a planar projection.
+    length=[0.]
+    for i in range(count):
+        length.append(length[-1]+math.dist(section[i],section[(i+1)%count]))
+    uv=m.data.uv_layers.active.data
+    u0,v0=local.random(),local.random()
+    for polygon in m.data.polygons:
+        ids=[m.data.loops[t].vertex_index for t in polygon.loop_indices]
+        seam=(0 in [t%count for t in ids] and count-1 in [t%count for t in ids])
+        for loop,t in zip(polygon.loop_indices,ids):
+            j=t%count
+            if len(ids)==4:U,V=length[count if j==0 and seam else j],vs[t][1 if upright else 2]
+            else:U,V=section[j]
+            uv[loop].uv=(u0+U/.425,v0+V/.425)
+    m['channel']=v
+    m['axisX']=q
+channel_uv=rng_uv.getstate()
 for q in drains:
     # Each drop strikes a cast strainer before entering the recess.
     for side in [-1,1]:
@@ -2035,11 +2596,11 @@ for q in drains:
     for v in range(6):
         z=1.75+.34*v
         y=F-.16*(v+1)+(.006 if v==5 else 0.)
-        box('Limestone runnel',(q,y-.024,z+.157),(.052,.006,.353),'mortar',.0018,(-.022,0,0))
-        box('Damp backing',(q,y+.052,z-.013),(.049,.163,.016),'mortar',.002)
+        flute(q,y,z,v,False)
+        flute(q,y,z,v,True)
         if v<5:
             for side in [-1,1]:
-                box('Dressed lip',(q+side*.019,y-.019,z+.178),(.006,.014,.316),'slate',.002)
+                box('Dressed lip',(q+side*.019,y-.0195,z+.171),(.007,.013,.319),'slate',.0026,(.0206,0,0))
     # The partly submerged tread above the water line has a real 42 mm slot.
     # Anchor to both shoulders of that cut. The ring is embedded by 10-16 mm.
     def sleeve(name,profile,mat,n=22):
@@ -2066,11 +2627,62 @@ for q in drains:
     sleeve('Outlet bead',[(3.727,.0184),(3.727,.021),(3.729,.022),(3.733,.022),(3.734,.019)],'copper')
     sleeve('Spout patina',[(3.744,.023),(3.744,.0244),(3.748,.0247),(3.749,.023)],'zinc')
     rod('Drain bore',(q,.061,3.448),(q,.06,3.462),.0152,'pitch',15)
+rng_uv.setstate(channel_uv)
+for _ in range(10*len(drains)):rng_uv.random()
 # Counter and window details: end caps, seams, exposed pegs and screen.
 for xx in [-1.592,1.592]:
     for y in [1.062,1.689]:
         peg('Through peg',(xx,y,wall+.1545),.011,'darkBronze')
-# Bark leaves and spent flowers in the tread joints, swept away from the walking line.
+# Rain presses fallen leaves against the tread. A petiole, raised
+# midrib, curling margin and a thin return form one closed section.
+for n,pigment in enumerate(['#995127','#ba872d','#748338','#63592a']):
+    material('Fallen '+str(n),pigment,.647,0)
+litter=[]
+def fallen_leaf(x,y,z,r,w,k,j,colour,angle):
+    gen=random.Random(cfg['seed']+96827+1247*j)
+    bend=gen.uniform(-.32,.44)*w
+    roll=gen.uniform(.127,.514)
+    tip=gen.uniform(.014,.228)*r
+    tilt=gen.uniform(-.083,.105)
+    damaged=gen.randint(4,10)
+    base=gen.uniform(.707,.988)
+    vs=[];fs=[];uv=[]
+    stages=[0.,.091,.121,.16,.237,.326,.441,.566,.68,.794,.882,.944,.982,1.]
+    for i,t in enumerate(stages):
+        d=max(0.,(t-.12)/.88)
+        wide=sin(pi*d)**.718*(1.276-.581*d)
+        half=.00024+wide*w*base
+        twin=bend*sin(pi*t)*(.61+.39*t)
+        curl=tip*(max(0.,(t-.617)/.383)**2+.14*max(0.,(.21-t)/.21)**1.5)
+        curl+=.000147*(.5+.5*cos(23*t+j)) if i not in [5,7] else 0.
+        rib=.000356+.000277*(1.-t)
+        a=(t*2.-1.)*r
+        # Round the heel and leave a ragged notch on some of the dry edges.
+        for e,u in enumerate([-1,0,1,0]):
+            side=(.71 if i==damaged and u==1 and colour!=2 else gen.uniform(.941,1.057))
+            off=u*half*side
+            lift=abs(off)*(.063+roll*(.387+.455*sin(6.*t+j*.69)**2))+tilt*off
+            high=curl+(rib if e==1 else .00018+max(0.,lift) if e!=3 else 0.)
+            vs.append((a,high,twin+off))
+            uv.append((j*2+(1+u)*.5,t))
+            if i:
+                p=4*i+e;q=4*i+(e+1)%4
+                fs.append((p-4,q-4,q,p))
+    fs.extend([(0,3,2,1),tuple(range(len(vs)-4,len(vs)))])
+    obj=mesh('Drift',vs,fs,'Fallen '+str(colour),(x,y,z),(0,angle,0),smooth=True)
+    uv0=obj.data.uv_layers.active
+    for edge in obj.data.edges:
+        a,b=edge.vertices
+        if a%2==b%2==0:edge.use_edge_sharp=True
+    for poly in obj.data.polygons:
+        cells=[obj.data.loops[i].vertex_index for i in poly.loop_indices]
+        end=len(set(t//4 for t in cells))==1
+        if end:poly.use_smooth=False
+        for li,t in zip(poly.loop_indices,cells):
+            a,b=uv[t]
+            if end:b+=(.001 if t%4==1 else -.001 if t%4==3 else 0.)
+            uv0.data[li].uv=(a,b)
+    obj['bed']=k
 for j in range(79):
     x=rnd(-6.28,6.28)
     if abs(x)<1.71:continue
@@ -2079,6 +2691,16 @@ for j in range(79):
     center,w,bv=min((v for v in treads[k] if v[1]>.156),key=lambda v:abs(x-v[0])-v[1]*.5)
     x=center+max(-w*.5+bv+.047,min(w*.5-bv-.047,x-center))
     r=rnd(.013,.043);s=rnd(.006,.016)
-    shape=[(-r,0,0),(-.2*r,.001,s),(r,.0051,0),(.29*r,0,-s),(.21*r,.004,0)]
-    mesh('Drift',shape,[(0,1,4),(1,2,4),(2,3,4),(3,0,4)],rng.choice(['umber','linen','leaves','lichen']),(x,y,z),(0,rnd(-pi,pi),0))
-
+    colour=rng.randrange(4);angle=rnd(-pi,pi)
+    # Allow an intact outline on both sides and stagger any touching tips.
+    radius=math.hypot(r,.00025+1.44*s)
+    z=max(z,1.75+.34*k+.033+radius)
+    for a in range(421):
+        p=x+((a+1)//2)*.0041*(1 if a%2 else -1)
+        if abs(p)<1.659 or abs(p)>6.44:continue
+        if not any(abs(p-u)+b+radius+.003<w0*.5 for u,w0,b in treads[k]):continue
+        if k in (1,2,3) and any(abs(p-shaft)<(.237 if k<3 else .162)+radius for shaft in (-5.99,-3.133,3.756,6.297)):continue
+        if all(math.hypot(p-a0,z-z0)>radius+size+.004 for a0,z0,size in litter):break
+    else:raise RuntimeError('no free support for leaf '+str(j))
+    litter.append((p,z,radius))
+    fallen_leaf(p,y,z,r,s,k,j,colour,angle)

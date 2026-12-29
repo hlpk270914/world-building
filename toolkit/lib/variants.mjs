@@ -85,6 +85,26 @@ export async function variants(j,opt={}){
         if(k!=='world')assert.deepEqual(view,report.results.world.shots[name].view)
         if(noDecoder)assert(delta.mae<.32&&delta.channelShareOver2<.01,'unexpected visual change on recovery')
         r.shots[name]={file:id+'-'+name+'.png',view,sha256:sha(png),delta,passes:s.passes,calls:s.calls,triangles:s.triangles,geometries:s.geometries,textures:s.textures,zones:s.style.zones}
+        if(k==='world'||k==='quantize'){
+           const liquid=s.style.infusion
+           assert(liquid?.beads===3&&liquid.count>=500&&liquid.freeboard>.001,'cup surface missing or above rim')
+           r.shots[name].liquid=liquid
+           if(k==='quantize')assert.deepEqual(liquid,report.results.world.shots[name].liquid,'metric frame changed after quantization')
+        }
+      }
+      if(modes.includes('quantize')&&(k==='world'||k==='quantize')){
+        // Directly seek to peak acceleration. World-space silhouette alone
+        // cannot validate a simulation reading metre-scale vertex buffers.
+        const time=r.shots.eye.liquid.peakAt
+        const {sim,style}=await p.evaluate(o=>window.__world.set(o),{...cases.eye,time})
+        const a=style.infusion
+        assert(a.peak>.001&&Math.hypot(...a.tilt)>.90*a.peak&&a.freeboard>.001,'peak infusion failed')
+        r.cup={sim,surface:a,centre:style.people.bowl}
+        if(k==='quantize'){
+          assert.deepEqual(r.cup,report.results.world.cup,'cup did not travel in its original metric frame')
+          r.precision=j.data.steps['option-quantize'].report.precision
+          assert(r.precision?.metricNodes>0&&r.precision?.packedMeshes>0,'missing mesh frame audit')
+        }
       }
       if(k==='lod')r.stress=await travel(p,stress,14)
       r.memory=await p.evaluate(()=>window.__world.memory())

@@ -51,8 +51,11 @@ export async function driver(browser,index,func,opt={}){
    if(!index)return await func(page,{version:browser.version(),errors,net,messages})
    const uri=local?index:pathToFileURL(index).href
    await page.goto(uri+(opt.manual===false?'':'#review'+(opt.gray?'&gray':'')+(opt.noDecoder?'&nodecoder':'')),{waitUntil:'load',timeout:120000})
-   try{await page.waitForFunction(()=>window.__world?.ready||window.__failure,null,{timeout:120000})}
-   catch(e){throw Error('Startup failed '+errors.slice(0,4).join(' | ')+e.message)}
+   try{await page.waitForFunction(()=>window.__world?.ready||window.__failure,null,{timeout:opt.startupTimeout??300000})}
+   catch(e){
+      const stage=await page.locator('#status').textContent({timeout:1600}).catch(()=>null)
+      throw Error('Startup failed after '+((performance.now()-start)/1000).toFixed(1)+' s · '+(stage||'no stage')+' · '+errors.slice(0,4).join(' | ')+e.message)
+    }
    const error=await page.evaluate(()=>window.__failure)
    if(error)throw Error(error+' '+errors.slice(0,3).join(' | '))
    const coldMs=performance.now()-start

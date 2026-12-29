@@ -7,10 +7,10 @@ import {kit,root,read,join,obj,sha,hash,exists,rel,walk,write,safe,safeName,publ
 
 const files={
  '':'AGENTS.md README.md THIRD_PARTY.md THIRD_PARTY.json world.mjs bootstrap.ps1 package.json package-lock.json materials.lock.json tools.lock.json sources.lock.json tsconfig.json',
- blender:'bake_actor.py fitting.py hangers.py keeper.py motion.py portable.py reference.py relief.py stage.py surfaces.py tangent.py transfer.py',
+ blender:'host/sitecustomize.py bake_actor.py fitting.py hangers.py keeper.py motion.py portable.py reference.py relief.py stage.py surfaces.py tangent.py transfer.py',
  build:'metadata.lock.json host.lock.json check-host.ps1 cpu-codecs.sh cpu-textures.ps1 runtime.lock.json',
  notices:'Apache-2.0.txt ktx-parse.txt zstddec.txt zstd.txt emscripten.txt',
- lib:'audit.mjs basis-wrapper.mjs benchmark.mjs book.mjs browser.mjs build.mjs checks.mjs clean.mjs connections.mjs git.mjs gltf.mjs guard.mjs job.mjs movie.mjs package.mjs project.mjs release.mjs review.mjs sequence.mjs uastc.mjs variants.mjs',
+ lib:'audit.mjs basis-wrapper.mjs benchmark.mjs book.mjs browser.mjs build.mjs checks.mjs clean.mjs connections.mjs garment.mjs git.mjs kit-release.mjs gltf.mjs guard.mjs job.mjs lettering.mjs movie.mjs package.mjs project.mjs release.mjs review.mjs sequence.mjs uastc.mjs variants.mjs',
  presets:'blank.json blank.py keeper.json lamp.json lamp.md lamp.py quay.json quay.md quay.py rain.json rain.md rain.py relay.json relay.md relay.py',
  manual:'archive.html production.html quality.html sources.html style.css references.json',
  private:'askpass.ps1 bind.ps1 prune.ps1 record-limit.ps1 with-key.ps1',

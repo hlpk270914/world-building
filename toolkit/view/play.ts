@@ -1,4 +1,4 @@
-import {lanes,bytes13,lightingLanes} from './lanes.mjs'
+import {lanes,pageBytes,lightingLanes} from './lanes.mjs'
 import {connect} from './nav'
 import * as T from 'three'
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js'
@@ -16,7 +16,7 @@ const label=(id:string,v:string)=>{if(by(id).textContent!==v)by(id).textContent=
 const press=(id:string,v:boolean)=>{const s=String(v);if(by(id).getAttribute('aria-pressed')!==s)by(id).setAttribute('aria-pressed',s)}
 const button=(id:string,f:()=>void)=>{by(id).onclick=()=>{f();by(id).blur()}}
 const mod=(v:number,m:number)=>((v%m)+m)%m
-const binary=(v:string)=>bytes13(v).buffer as ArrayBuffer
+const binary=(v:string)=>pageBytes(v).buffer as ArrayBuffer
 async function expand(encoded:string){
  const d=new Blob([binary(encoded)]).stream().pipeThrough(new DecompressionStream('gzip'))
  return new Response(d).arrayBuffer()
@@ -42,7 +42,7 @@ async function boot(){
    if(!(stage in milestones)||window.__failure)return
    const [index,description]=milestones[stage]
    label('status',index+' / 6　'+description)
-   label('reading',index===5?'首次编译可能需要几十秒 · 请保持窗口打开':'在本机加载 · 初次打开请稍候')
+   label('reading',index===5?'首次编译较慢 · 请保持窗口打开':'在本机加载 · 初次打开请稍候')
    for(const [n,item] of Array.from(by('steps').children).entries())item.className=n<index-1?'met':n===index-1?'now':''
  }
  mark('document')
@@ -343,8 +343,16 @@ async function boot(){
       renderer.toneMappingExposure=1
    }
    foley.update(sim,ctx.hours,weather,current())
+   const filled=fx.primeDepth?.()
    const mainStart=info.calls,triStart=info.triangles,s0=shadowCalls,t0=shadowTriangles,r0=reflectedCalls,p0=reflectedTriangles
-   renderer.render(scene,cam);count++
+   if(filled){
+     // Preserve MSAA depth on the default framebuffer. Reflector clears its
+     // own render target explicitly when autoClear is off.
+     const auto=renderer.autoClear,depth=renderer.autoClearDepth
+     renderer.autoClear=false;renderer.autoClearDepth=false
+     try{renderer.render(scene,cam)}finally{renderer.autoClear=auto;renderer.autoClearDepth=depth}
+   }else renderer.render(scene,cam)
+   count++
    mainCalls=info.calls-mainStart-(shadowCalls-s0)-(reflectedCalls-r0)
    mainTriangles=info.triangles-triStart-(shadowTriangles-t0)-(reflectedTriangles-p0)
    if(hud&&count%4===0)show()
@@ -430,8 +438,29 @@ async function boot(){
     const inBounds=a.x>=x0&&a.x<=x1&&a.z>=z0&&a.z<=z1&&a.y>=.16&&a.y<=(config.movement.maximumY||7.5)
     return {...sight(ctx,items),inBounds,clear:fx.clear?.(a)??null,sample:simTicks}
  },
+  omitWave:(kind:string)=>{
+    if(!test||!manual||gray||config.style!=='quay')throw Error('requires a frozen canal review')
+    const plane=scene.getObjectByName('Canal') as T.Mesh<T.BufferGeometry,T.ShaderMaterial>
+    const u=plane.material.uniforms,events=u.sources.value as T.Vector4[],cut=u.uBlade.value as T.Vector4[]
+    const quiet=new T.Vector4(0,0,100,0)
+    const wake=u.uWake.value,rain=u.uRain.value
+    if(!['oar','drip','cut','local','rain','wake'].includes(kind))throw Error('wave group')
+    // Control exposure only. Keep the lamp, blade, aerial droplets, hull
+    // and camera fixed. Restore the exact live references even on failure.
+    try{
+      u.sources.value=events.map((e,i)=>(kind==='oar'&&i<9||kind==='drip'&&i>=9&&i<15||kind==='local'&&i>=15)?quiet:e)
+      if(kind==='cut')u.uBlade.value=cut.map(()=>quiet)
+      if(kind==='rain')u.uRain.value=-1
+      if(kind==='wake')u.uWake.value=0
+      renderer.render(scene,cam)
+      return canvas.toDataURL('image/png').split(',')[1]
+    }finally{
+      u.sources.value=events;u.uBlade.value=cut;u.uWake.value=wake;u.uRain.value=rain
+      renderer.render(scene,cam)
+    }
+  },
  programKeys:()=>{if(!test)throw Error('review only');return renderer.info.programs?.map((r:any)=>r.cacheKey)||[]},
- set,stats,memory,contacts:(t?:number[])=>{if(!test||!fx.contacts)throw Error('quay review only');return fx.contacts(t)},reference:()=>{if(!test)throw Error('review only');return synchronize(ctx)},render:()=>draw(false),ready:false,
+ set,stats,memory,contacts:(t?:number[])=>{if(!test||!fx.contacts)throw Error('quay review only');return fx.contacts(t)},reference:(shoots=false)=>{if(!test)throw Error('review only');return synchronize(ctx,shoots)},render:()=>draw(false),ready:false,
   capture:(o:any)=>{if(o)set(o);else if(o!==false)draw(false);return canvas.toDataURL('image/png').split(',')[1]},
   step:(n=1,hz=clock.hz)=>{advance(n/hz,true);draw(false);return stats()},
   reset:()=>{reset();draw();show();return stats()},
@@ -500,6 +529,17 @@ async function boot(){
       fx.clear?.(cam.position)
    }
    reset();draw(false)
+ }
+ if(!gray&&sequence.length>1&&config.preloadCuts!==false){
+   // A reverse angle can expose new geometry in the reflection and
+   // exercise programs that never draw in the establishing view.
+   // Use the existing timeline without advancing the presentation clock.
+   for(const shot of sequence){
+      const t=shot.from+Math.min(.0001,.25*(shot.to-shot.from))
+      set({tour:t,time:t,locked:false})
+   }
+   reset()
+   draw(false)
  }
  mark('draw')
  await renderer.compileAsync(scene,cam)

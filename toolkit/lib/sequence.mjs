@@ -28,10 +28,17 @@ export async function rehearsal(j,c){
       a.set({time:0,tour:0,locked:false,hour:19+1/6})
       const frame=()=>new Promise(r=>requestAnimationFrame(r))
       await frame()
-      const start=a.play(),cuts=[]
-      let total=0,maxStep=0,prev,before
+      const start=a.play(),cuts=[],slow=[]
+      let total=0,maxStep=0,prev,before,prior=start
       for(;;){
          const t=await frame(),s=a.stats()
+         const dt=t-prior
+         if(slow.length<10||dt>slow.at(-1).ms){
+           slow.push({ms:dt,from:prior-start,to:t-start,shot:s.sequence,photo:s.photo})
+           slow.sort((a,b)=>b.ms-a.ms)
+           if(slow.length>10)slow.pop()
+         }
+         prior=t
          if(s.sequence!==prev){
             cuts.push([s.sequence,s.photo,s.sim,s.hour,s.audio.heard])
             prev=s.sequence
@@ -39,17 +46,20 @@ export async function rehearsal(j,c){
          total++;before=s.cam[0]
          if(s.photo>=duration){
             a.stop()
-            return {elapsed:(t-start)/1000,total,maxStep,cuts,final:s}
+            return {elapsed:(t-start)/1000,total,maxStep,cuts,slow,final:s}
          }
          if(t-start>1000*(duration+25))throw Error('shot clock stalled')
       }
     },config.output.seconds)
+    report.live.timing=report.live.cuts.map(([id,actual],i)=>({
+       id,actual,planned:plan[i]?.from??null,driftMs:plan[i]?(actual-plan[i].from)*1000:null
+    }))
     json(join(d,'live.json'),report.live)
     assert.equal(report.live.cuts.length,plan.length)
     assert(report.live.elapsed>=config.output.seconds-.02&&report.live.elapsed<config.output.seconds+.3)
     for(const [i,[name,start]]of report.live.cuts.entries()){
        assert.equal(name,plan[i].id)
-       assert(Math.abs(start-plan[i].from)<.25,'cut drift')
+       assert(Math.abs(start-plan[i].from)<.25,'cut drift '+JSON.stringify(report.live.timing[i])+' — check live.json for concurrent load and long frames')
     }
     assert(report.live.final.audio.heard>0)
     // Walk the bridge again exactly once at 30 Hz. Include the cut into

@@ -211,83 +211,87 @@ else:
     bpy.context.view_layer.update()
     if hasattr(bpy.context.preferences.filepaths,'file_preview_type'):bpy.context.preferences.filepaths.file_preview_type='NONE'
     runpy.run_path(str(pathlib.Path(__file__).with_name('portable.py')))['save'](out/'scene.blend',job.get('compressed',False))
-audit=inspect()
-if audit['external']:raise RuntimeError('Unexpected dependencies')
-for o in scene.objects:
-    if o.type!='MESH':continue
-    if o.get('proxy'):o.data=bpy.data.meshes[o['proxy']]
-    for mod in o.modifiers:
-        if mod.type=='BEVEL':mod.segments=min(mod.segments,3 if mod.width>.006 else 2)
-    mod=o.modifiers.new('Runtime tessellation','TRIANGULATE');mod.quad_method='FIXED';mod.ngon_method='BEAUTY'
-    if hasattr(mod,'keep_custom_normals'):mod.keep_custom_normals=True
-bpy.context.view_layer.update()
-dg=bpy.context.evaluated_depsgraph_get()
-fixes=0
-for o in list(scene.objects):
-    if o.type!='MESH' or not len(o.modifiers):continue
-    # Re-evaluate after bevel. Thin edge strips must not inherit the same UVs on both sides.
-    name=o.data.materials[0].name
-    if not (o.get('grainAxis') is not None and any(m.type in ('BEVEL','SOLIDIFY') for m in o.modifiers)):continue
-    mesh_data=bpy.data.meshes.new_from_object(o.evaluated_get(dg),preserve_all_data_layers=True,depsgraph=dg)
-    for m in list(o.modifiers):o.modifiers.remove(m)
-    old=o.data
-    o.data=mesh_data
-    if not old.users:bpy.data.meshes.remove(old)
-    mesh_data.name=o.name
-    uv=mesh_data.uv_layers.active
-    if o.get('patternUV'):
-        # Preserve custom layouts on both faces of a doubled sheet. The
-        # new rim triangles inherit duplicate coordinates from the edge
-        # of the source sheet. Extend each collapsed edge perpendicular
-        # to its UV tangent by the physical thickness in texture units.
-        # Other UVs must pass through without another box projection.
-        assert uv and o.get('patternScale',1.)>0
-        corrected=0
-        bounds=[(min(s.uv[a] for s in uv.data),max(s.uv[a] for s in uv.data)) for a in range(2)]
-        center=Vector([(a+b)*.5 for a,b in bounds])
+if job.get('masterOnly'):
+    assert not job.get('source')
+    print('Saved the editable stage. Re-open in a clean process for the runtime mesh.')
+else:
+    audit=inspect()
+    if audit['external']:raise RuntimeError('Unexpected dependencies')
+    for o in scene.objects:
+        if o.type!='MESH':continue
+        if o.get('proxy'):o.data=bpy.data.meshes[o['proxy']]
+        for mod in o.modifiers:
+            if mod.type=='BEVEL':mod.segments=min(mod.segments,3 if mod.width>.006 else 2)
+        mod=o.modifiers.new('Runtime tessellation','TRIANGULATE');mod.quad_method='FIXED';mod.ngon_method='BEAUTY'
+        if hasattr(mod,'keep_custom_normals'):mod.keep_custom_normals=True
+    bpy.context.view_layer.update()
+    dg=bpy.context.evaluated_depsgraph_get()
+    fixes=0
+    for o in list(scene.objects):
+        if o.type!='MESH' or not len(o.modifiers):continue
+        # Re-evaluate after bevel. Thin edge strips must not inherit the same UVs on both sides.
+        name=o.data.materials[0].name
+        if not (o.get('grainAxis') is not None and any(m.type in ('BEVEL','SOLIDIFY') for m in o.modifiers)):continue
+        mesh_data=bpy.data.meshes.new_from_object(o.evaluated_get(dg),preserve_all_data_layers=True,depsgraph=dg)
+        for m in list(o.modifiers):o.modifiers.remove(m)
+        old=o.data
+        o.data=mesh_data
+        if not old.users:bpy.data.meshes.remove(old)
+        mesh_data.name=o.name
+        uv=mesh_data.uv_layers.active
+        if o.get('patternUV'):
+            # Preserve custom layouts on both faces of a doubled sheet. The
+            # new rim triangles inherit duplicate coordinates from the edge
+            # of the source sheet. Extend each collapsed edge perpendicular
+            # to its UV tangent by the physical thickness in texture units.
+            # Other UVs must pass through without another box projection.
+            assert uv and o.get('patternScale',1.)>0
+            corrected=0
+            bounds=[(min(s.uv[a] for s in uv.data),max(s.uv[a] for s in uv.data)) for a in range(2)]
+            center=Vector([(a+b)*.5 for a,b in bounds])
+            for poly in mesh_data.polygons:
+                ids=list(poly.loop_indices)
+                assert len(ids)==3,'triangulate before remapping the rim'
+                st=[uv.data[k].uv.copy() for k in ids]
+                edges=[(0,1,2),(1,2,0),(2,0,1)]
+                pair=next(((i,j,k) for i,j,k in edges if (st[i]-st[j]).length_squared<1e-17),None)
+                if not pair:continue
+                i,j,k=pair
+                tangent=st[k]-st[i];length=tangent.length
+                assert length>1.e-9,(o.name,poly.index)
+                size=(mesh_data.vertices[mesh_data.loops[ids[i]].vertex_index].co-
+                      mesh_data.vertices[mesh_data.loops[ids[j]].vertex_index].co).length
+                assert size>1.e-7,(o.name,poly.index,size)
+                # Domains may tile. Each small rim island stays on the
+                # inside of the corresponding lengthwise boundary.
+                across=Vector((-tangent.y,tangent.x))/length
+                if across.dot(center-st[i])<0:across.negate()
+                uv.data[ids[j]].uv=st[i]+across*(size*o.get('patternScale',1.))
+                corrected+=1
+            assert corrected==o['patternRimTriangles'],(o.name,corrected,o['patternRimTriangles'])
+            audit.setdefault('patternSurfaces',{})[o.name]=dict(preserved=len(mesh_data.polygons)-corrected,rim=corrected)
+            mesh_data.update()
+            continue
+        mapping=cfg.get('surfaces',{}).get(name)
+        wood=mapping and 'wood' in mapping[0];scale=mapping[1] if mapping else 1
+        shift=o['uvOffset'];longest=o['grainAxis']
         for poly in mesh_data.polygons:
-            ids=list(poly.loop_indices)
-            assert len(ids)==3,'triangulate before remapping the rim'
-            st=[uv.data[k].uv.copy() for k in ids]
-            edges=[(0,1,2),(1,2,0),(2,0,1)]
-            pair=next(((i,j,k) for i,j,k in edges if (st[i]-st[j]).length_squared<1e-17),None)
-            if not pair:continue
-            i,j,k=pair
-            tangent=st[k]-st[i];length=tangent.length
-            assert length>1.e-9,(o.name,poly.index)
-            size=(mesh_data.vertices[mesh_data.loops[ids[i]].vertex_index].co-
-                  mesh_data.vertices[mesh_data.loops[ids[j]].vertex_index].co).length
-            assert size>1.e-7,(o.name,poly.index,size)
-            # Domains may tile. Each small rim island stays on the
-            # inside of the corresponding lengthwise boundary.
-            across=Vector((-tangent.y,tangent.x))/length
-            if across.dot(center-st[i])<0:across.negate()
-            uv.data[ids[j]].uv=st[i]+across*(size*o.get('patternScale',1.))
-            corrected+=1
-        assert corrected==o['patternRimTriangles'],(o.name,corrected,o['patternRimTriangles'])
-        audit.setdefault('patternSurfaces',{})[o.name]=dict(preserved=len(mesh_data.polygons)-corrected,rim=corrected)
+            ax=max(range(3),key=lambda k:abs(poly.normal[k]))
+            d=[j for j in range(3) if j!=ax]
+            if wood and longest in d:d.sort(key=lambda j:j!=longest)
+            for i in poly.loop_indices:
+                p=mesh_data.vertices[mesh_data.loops[i].vertex_index].co
+                u,v=p[d[0]],p[d[1]]
+                if wood and longest==ax:u,v=(u+v)*.67,(v-u)*.67
+                if (d in [[0,2],[2,1],[1,0]])==(poly.normal[ax]>0):v=-v
+                if wood:u,v=-v,u
+                uv.data[i].uv=(u/scale+shift,v/scale+shift*.31)
+        fixes+=1
         mesh_data.update()
-        continue
-    mapping=cfg.get('surfaces',{}).get(name)
-    wood=mapping and 'wood' in mapping[0];scale=mapping[1] if mapping else 1
-    shift=o['uvOffset'];longest=o['grainAxis']
-    for poly in mesh_data.polygons:
-        ax=max(range(3),key=lambda k:abs(poly.normal[k]))
-        d=[j for j in range(3) if j!=ax]
-        if wood and longest in d:d.sort(key=lambda j:j!=longest)
-        for i in poly.loop_indices:
-            p=mesh_data.vertices[mesh_data.loops[i].vertex_index].co
-            u,v=p[d[0]],p[d[1]]
-            if wood and longest==ax:u,v=(u+v)*.67,(v-u)*.67
-            if (d in [[0,2],[2,1],[1,0]])==(poly.normal[ax]>0):v=-v
-            if wood:u,v=-v,u
-            uv.data[i].uv=(u/scale+shift,v/scale+shift*.31)
-    fixes+=1
-    mesh_data.update()
-bpy.context.view_layer.update()
-audit['reprojected']=fixes
-audit['triangulation']='FIXED / BEAUTY';audit['tangents']='MikkTSpace'
-export(out/'exporter.glb',job.get('animations',False))
-repair=runpy.run_path(str(pathlib.Path(__file__).with_name('tangent.py')))['recover']
-audit['bevelRecovery']=repair(out/'exporter.glb',out/'raw.glb')
-(out/'blender.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2),encoding='utf8')
+    bpy.context.view_layer.update()
+    audit['reprojected']=fixes
+    audit['triangulation']='FIXED / BEAUTY';audit['tangents']='MikkTSpace'
+    export(out/'exporter.glb',job.get('animations',False))
+    repair=runpy.run_path(str(pathlib.Path(__file__).with_name('tangent.py')))['recover']
+    audit['bevelRecovery']=repair(out/'exporter.glb',out/'raw.glb')
+    (out/'blender.json').write_text(json.dumps(audit,ensure_ascii=False,indent=2),encoding='utf8')

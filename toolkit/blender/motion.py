@@ -125,16 +125,16 @@ length={k:v.length for k,v in offset.items()}
 # spread. The other three are downward slopes, fitted at the three bones
 # to the evaluated trouser surface at 19.2 s. Recheck with fitting.py
 # after changing either the last, the seat, the figure or the cloth cut.
-resting_digits={"l":{"index":[-0.12,0.377274,0.592919,0.702024],
-           "middle":[-0.031,0.351196,0.562884,0.709892],
-           "ring":[0.065,0.403003,0.584805,0.687447],
-           "pinky":[0.097,0.710872,1.169376,1.589646],
-           "thumb":[-0.337,0.383097,0.505066,0.582321]},
-      "r":{"index":[-0.12,0.323067,0.493484,0.568239],
-           "middle":[-0.031,0.327108,0.518488,0.647581],
-           "ring":[0.065,0.451899,0.676691,0.815115],
-           "pinky":[0.097,0.710088,1.167418,1.586026],
-           "thumb":[-0.337,0.330955,0.415925,0.465903]}}
+resting_digits={"l":{"index":[-0.12,0.353171,0.56453,0.670739],
+           "middle":[-0.031,0.36838,0.583093,0.733025],
+           "ring":[0.065,0.447211,0.636197,0.744063],
+           "pinky":[0.097,0.935185,1.548022,2.194397],
+           "thumb":[-0.81,0.70036,0.864426,0.974405]},
+      "r":{"index":[-0.12,0.339207,0.511702,0.587642],
+           "middle":[-0.031,0.368936,0.566781,0.70187],
+           "ring":[0.065,0.492635,0.726386,0.872119],
+           "pinky":[0.097,1.226783,2.130315,3.313277],
+           "thumb":[-0.81,0.668717,0.782487,0.852272]}}
 def ik(a,b,origin,goal,hint):
     h=goal-origin
     d=max(.001,min(h.length,length[a]+length[b]-.0003))
@@ -277,7 +277,11 @@ def look(t,origin,delta,facing,gaze,nod,torso,lantern,bowl):
         aimed=zrot(a)@pitch(b)@V((0.,-1.,0.))
         delta[name]=h@axis.rotation_difference(aimed)
         if k=='l':lids.append([0.,0.])
-        lids[-1][int(k=='r')]=min(.334,max(0.,b-.145)*.857)
+        # The lower eyelid and lashes follow the cheek on the smile.
+        # Keep left and right timing distinct from the bilateral blinks.
+        smile=arch(t,17.991,18.46,19.287,19.87)+.713*arch(t,19.76,20.12,20.36,21.41)
+        soft=.041*arch(t,3.84,4.16,4.53,5.26)+.022*arch(t,8.111,8.69,9.03,9.371)
+        lids[-1][int(k=='r')]=min(.334,max(0.,b-.145)*.857+soft+(.083 if k=='l' else .069)*smile)
 def follow_lid(ob):
     fcurves=morph_channels(ob)
     for i,side in enumerate(('left','right')):
@@ -305,7 +309,9 @@ def pose(t):
         d=facing.inverted()@(foot-centre)-local-hip
         maxheight=foot.z+sqrt(max(0.,(length[a]+length[b]-.0048)**2-d.x*d.x-d.y*d.y))-local.z
         hip.z=min(hip.z,maxheight)
-    rootPos=centre+heads['Root']-facing@heads['Root']
+    # h + displacement + R (point - h) must equal centre + R point.
+    # Otherwise a 180 degree turn offsets both feet and the closed grip.
+    rootPos=centre+facing@heads['Root']-heads['Root']
     pelvis=centre+facing@hip
     turns=arch(t,.02,.65,1.24,1.76)+arch(t,6.45,7.61,8.02,8.57)+arch(t,26.15,26.94,27.87,28.24)+arch(t,35.65,36.92,37.6,38.18)
     bow=arch(t,9.21,10.2,10.66,11.7)+arch(t,22.91,23.71,24.16,25.19)
@@ -333,6 +339,8 @@ def pose(t):
         joint,h1,h2=ik(a,b,thigh,foot,facing@V((sign[k]*(.032+sitting*.13),-1,0)))
         delta[a]=target_orientation(a,h1,facing)
         bind(b,target_orientation(b,h2,facing));bind(c,orientation)
+        gait=delta['pelvis'].inverted()@h1
+        flexion['Hip '+k].append(lim((math.degrees(math.atan2(-gait.y,-gait.z))-9.)/71.))
         flexion['Knee '+k].append(smooth(lim((h1.angle(h2)-.084)/1.632)))
         bind('ball_'+k,orientation)
     loop=t-N/FPS if t>N/FPS-1. else t
@@ -352,24 +360,42 @@ def pose(t):
         # The free elbow counter-swings against the advancing leg.
         # Preserve hand and lamp contact constraints on the loaded side.
         advance=sg*walking*cos(phase-.272)
-        wrist=shoulder+facing@V((sg*(.09-.031*walking),-.061-.149*advance+.016*walking,
+        wrist=shoulder+facing@V((sg*(.09+.034*walking),-.061-.149*advance+.016*walking,
                                          -.432+.024*advance*advance+.019*max(.0,advance)))
         if k=='l':
-            wristQ=facing@pitch(-.312*advance+.124*walking)@zrot(-.28*walking)@facing.inverted()@wristQ
-        wrist=wrist.lerp(pelvis+facing@V((sg*.145,-.17,.10384+sg*.00093)),sitting)
-        wrist.z+=.053*sin(pi*sitting)*sitting
+            wristQ=facing@pitch(-.312*advance+.124*walking)@zrot(-.207*walking)@facing.inverted()@wristQ
         if k=='l':
+            # Clear the empty lamp stand and the corner of the table.
+            away=arch(t,32.98,33.456,34.174,34.581)
+            corner=arch(t,8.84,9.337,9.952,10.316)+arch(t,24.07,24.502,24.934,25.423)
+            outward=arch(t,24.89,25.076,25.286,25.579)
+            wrist+=facing@V((-.027*corner+.029*outward,-.05*away,.146*away+.027*corner+.023*outward))
+            wristQ=facing@pitch(-.62*away)@facing.inverted()@wristQ
+        wrist=wrist.lerp(pelvis+facing@V((sg*.145,-.17,.10533-sg*.00056)),sitting)
+        # Rotate the palm around the knuckles as the forearm comes
+        # down onto the gathered cloth. The fingertips stay on the knee.
+        lapBend=sitting*(1.-reach_tea(t) if k=='l' else 1.)
+        if lapBend>0.:
+            hinge=heads['middle_01_'+k]-heads[c]
+            raised=facing@zrot(-sg*.481*lapBend)@pitch(.255*lapBend)@facing.inverted()@wristQ
+            wrist+=wristQ@hinge-raised@hinge
+            wristQ=raised
+        wrist.z+=.075*sin(pi*sitting)*sitting
+        if k=='l':
+            # Draw the forearm back over the saucer when sitting or rising.
+            slip=arch(t,10.122,10.569,10.776,11.03)+arch(t,23.3,23.57,23.782,24.222)
+            wrist+=facing@V((-.031*slip,-.003*slip,.041*slip))
             tea_reach=reach_tea(t)
             tea_lift=arch(t,*tea['raise'],*tea['land'])
             cup_position=bowl_rest.lerp(place([.061,-.059],.974),tea_lift)
             cup_position.z+=.036*sin(pi*tea_lift)
             axis=V((.034,-.0897,.009)).normalized()
-            offsetPalm=V((.08446,-.0157,.051))
+            offsetPalm=V((.08512,-.0157,.051))
             # Turn about the vessel centre. Rotate the five finger targets
             # together or the thumb will clip the rim as the hand tilts.
             around=zrot(.472*tea_reach-.707*tea_lift)
             wristQ=around@pitch(-.402*tea_lift)@wristQ
-            offsetPalm=around@(offsetPalm+V((.0018*tea_lift,0,0)))
+            offsetPalm=around@(offsetPalm+V((.00118*tea_lift,0,0)))
             cup_target=cup_position+offsetPalm-wristQ@(heads['middle_01_l']-heads['hand_l'])
             wrist=wrist.lerp(cup_target,smooth(lim(tea_reach*1.36)))
             # Approach from above with the palm already open. Lower onto the rim
@@ -396,10 +422,43 @@ def pose(t):
             raised=goal-wristQ@grip
             above=mix(wrist.z,raised.z,free)
             wrist=wrist.lerp(raised,free**1.314)
-            wrist.z=above+.158*sin(pi*free)
-        joint,h1,h2=ik(a,b,shoulder,wrist,facing@V((sg*(.38-.196*walking),.64,-.88)))
+            over=arch(t,.148,.30,.40,.507)+arch(t,37.686,37.76,37.938,38.129)
+            # Clear the near finial as the hand comes forward to take
+            # the lamp again. Fade the arc before closing on the grip.
+            over+=arch(t,26.348,26.474,26.579,26.713)
+            wrist.z=above+(.158+.014*over)*sin(pi*free)
+        elbow_hint=facing@V((sg*(.38-.196*walking),.64,-.88))
+        if k=='r':
+            # Rotate the palm and closed fingers around the handle as
+            # the lower arm tilts. Keep the bar stationary in the grasp.
+            # An elbow pole a little wider in the stride avoids loading
+            # the side of the wrist when the lamp hangs below the chest.
+            load=s(free,.537,.969)
+            elbow_hint+=facing@V((sg*.38*load*walking,0,0))
+            if load>0:
+                _,_,forearm=ik(a,b,shoulder,wrist,elbow_hint)
+                aim=wristQ@(heads['middle_01_r']-heads[c])
+                up=aim.cross(wristQ@lateral).normalized()
+                slip=math.atan2(up.dot(forearm),aim.normalized().dot(forearm))
+                roll=load*max(-.292,min(.417,.774*slip-.0476))
+                tilt=pitch(-roll)
+                newQ=facing@tilt@facing.inverted()@wristQ
+                wrist+=wristQ@grip-newQ@grip
+                wristQ=newQ
+                wrap=tilt@wrap
+        # A relaxed elbow still has to clear a loose sleeve and the
+        # wrapped waist. The seated palm turns inwards around the knuckle.
+        clear=1.-(free if k=='r' else reach_tea(t))
+        elbow_hint+=facing@V((sg*(.434+.19*lapBend)*clear,0,0))
+        joint,h1,h2=ik(a,b,shoulder,wrist,elbow_hint)
         delta[a]=target_orientation(a,h1,facing)
         bind(b,target_orientation(b,h2,facing))
+        # Ease side compression out as the upper arm opens. Evaluate
+        # the elbow in the rib cage frame to decouple horizontal turns.
+        rib='spine_03'
+        eLocal=delta[rib].inverted()@(joint-origin[rib])+heads[rib]
+        spread=sg*eLocal.x+.11*abs(eLocal.y)
+        flexion['Shoulder '+k].append(1.-s(spread,.317,.381))
         flexion['Elbow '+k].append(smooth(lim((h1.angle(h2)-.246)/1.721)))
         if k=='r':
             # Share a fast change of heading with the unloaded wrist.
@@ -411,6 +470,14 @@ def pose(t):
             if weight>0:
                 amount=weight*(1.-.36/error)
                 wristQ=I.slerp(axis.rotation_difference(h2),amount)@wristQ
+        else:
+            # Align the unloaded hand with the forearm in the middle of
+            # the reach. Return to the solved pose before closing the grip.
+            axis=wristQ@(heads['middle_01_l']-heads[c])
+            error=axis.angle(h2)
+            weight=s(tea_reach,.119,.416)*(1.-s(tea_reach,.611,.922))*s(error,.30,.716)
+            if weight>0:
+                wristQ=I.slerp(axis.rotation_difference(h2),weight*(1.-.30/error))@wristQ
         hand=bind(c,wristQ)
         if k=='l':
             touch=hand+wristQ@(heads['middle_01_l']-heads['hand_l'])-offsetPalm
@@ -427,7 +494,7 @@ def pose(t):
             # An unloaded hand curls gently, with progressively more
             # flexion toward the small finger. Fade before sitting or grasping.
             relaxed=(1.-smooth(lim(3.9*sitting)))*(1.-smooth(lim(3.1*holdK))) if k=='r' else 1.-smooth(lim(3.9*sitting))
-            extra={'index':.009,'middle':.031,'ring':.074,'pinky':.098,'thumb':.007}[digit]
+            extra={'index':.009,'middle':.031,'ring':.054,'pinky':.054,'thumb':.007}[digit]
             amount+=relaxed*base*(extra+walking*(.121+.016*cos(phase-.63)))
             for i in range(1,4):
                 name=digit+'_0'+str(i)+'_'+k
@@ -440,6 +507,16 @@ def pose(t):
                     if axis.cross(d).dot(palm)<0:axis=-axis
                     ang=[.94,1.33,.89][i-1]
                 ordinary=delta[parent[name]]@Q(axis,ang*amount)
+                # The unloaded fingertips point toward a common centre in
+                # the palm. A single hinge axis keeps the rest-pose spread
+                # under flexion and throws the small finger outwards.
+                if relaxed>0 and digit!='thumb':
+                    across={'index':(.041,-.006,-.064),'middle':(-.028,.009,.017),
+                            'ring':(-.06,.021,.099),'pinky':(-.077,.046,.148)}
+                    v=wristQ.inverted()@(ordinary@d)
+                    align=(v-v.dot(lateral)*lateral).normalized()
+                    direction=wristQ@(align+across[digit][i-1]*lateral)
+                    ordinary=ordinary.slerp(target_orientation(name,direction,ordinary),relaxed)
                 if i==1:origin[name]=hand+wristQ@(heads[name]-heads[c])
                 else:origin[name]=origin[parent[name]]+delta[parent[name]]@(heads[name]-heads[parent[name]])
                 startJoint=origin[name]
@@ -449,27 +526,43 @@ def pose(t):
                     near=facing.inverted()@(startJoint-pos)
                     y,z=near.y,near.z;dist=max(.001,math.hypot(y,z))
                     if digit=='thumb':
-                        goals=[(.039,.039,.016),(.034,.01233,-.017),(.014,.012,-.012)]
+                        goals=[(.042,.041,.014),(.037,.02017,-.0071),(.016,.0089,-.0235)]
                         d=facing@(wrap@V(goals[i-1])-near)
                     else:
-                        r={'index':[.02411,.02292,.0168], 'middle':[.02515,.0236,.0162], 'ring':[.02351,.0212,.0169],'pinky':[.0196,.018,.0173]}[digit][i-1]
+                        r={'index':[.02368,.02249,.01637], 'middle':[.02461,.02306,.01566], 'ring':[.02297,.02066,.01636],'pinky':[.01906,.01746,.01676]}[digit][i-1]
                         tangent=min(1.,r/dist)
                         inward=-sqrt(max(.0,1-tangent*tangent))
                         d=facing@V((-.022 if digit=='pinky' else .016,(y*inward-z*tangent)/dist,(z*inward+y*tangent)/dist))
                     release=1.-(arch(t,.48,.661,7.84,8.094)+arch(t,26.798,26.935,37.37,37.552))
-                    opened=V((.09 if digit=='thumb' else 0.,.61 if digit=='thumb' else -.833,-.81 if digit=='thumb' else -.43))
+                    # Release under tendon tension. The proximal phalanges
+                    # clear the handle first. The small finger remains curved.
+                    fan={'index':(.086,.067,-.049),'middle':(.024,.019,.01),
+                         'ring':(-.053,-.054,.162),'pinky':(-.116,-.103,.275),'thumb':(0.,0.,0.)}
+                    dx,dz,crooked=fan[digit]
+                    if digit=='thumb':
+                        opened=V(((.512,.461,.383)[i-1],(.388,.214,-.068)[i-1],(-.762,-.801,-.735)[i-1]))
+                    else:
+                        bend=(.383,.749,1.056)[i-1]+crooked+.044*sin(t*6.97+2.3*i+dz*4.14)
+                        opened=V((dx,-.887+.121*abs(crooked),-bend+dz))
                     d=d.normalized().lerp(facing@wrap@opened,release)
                     pinch=arch(t,.251,.406,8.274,8.541)+arch(t,26.344,26.663,37.716,38.097)
                 else:
                     # An open C around the china. Keep the fourth finger clear of the saucer.
                     fingerTargets={
-                       'thumb':[(.049,.065,.079),(.018,.0744,.06),(-.011,.0711,.046)],
-                       'index':[(.0594,-.047,.065),(.039,-.0634,.059),(.014,-.072,.052)],
-                       'middle':[(.0617,-.0483,.046),(.0357,-.0633,.045),(.009,-.0709,.044)],
-                       'ring':[(.0592,-.038,.031),(.0392,-.0553,.029),(.009,-.0648,.029)],
-                       'pinky':[(.0476,-.0303,.017),(.0322,-.0437,.017),(.009,-.0517,.017)]}
+                       'thumb':[(.049,.065,.079),(.018,.07507,.06),(-.011,.07218,.046)],
+                       'index':[(.05926,-.0467,.06864),(.03887,-.0624,.06292),(.014,-.0709,.05828)],
+                       'middle':[(.0617,-.0483,.047),(.0357,-.0633,.045),(.009,-.0711,.043)],
+                       'ring':[(.05886,-.03763,.028),(.0388,-.0545,.027),(.009,-.0656,.026)],
+                       'pinky':[(.04658,-.02932,.0144),(.0315,-.0426,.01367),(.009,-.05022,.01374)]}
                     target=V(fingerTargets[digit][i-1])
                     hinge=1.-arch(t,12.18,12.502,16.433,16.794)
+                    # Each finger clears its neighbour as the wrist rolls.
+                    # Follow the taper of the bowl all the way to the lip.
+                    approach={'index':(-.65,-.7,1.4),'middle':(.1,-2.18,1.64),
+                              'ring':(-.3,.71,.82),'pinky':(0,1.35,-1.5)}
+                    roll={'thumb':(0,.54,0),'index':(.2,-.47,.75),
+                          'ring':(-.41,.58,0),'pinky':(-1.65,1.9,0)}
+                    target+=V(approach.get(digit,(0,0,0)))*(.001*hinge)+V(roll.get(digit,(0,0,0)))*(.001*tea_lift)
                     target.x+=hinge*.013
                     target.y+=hinge*(.011 if digit=='thumb' else -.014)
                     d=touch+around@target-startJoint
@@ -484,8 +577,15 @@ def pose(t):
                 if drape>0:
                     fan,*curvature=resting_digits[k][digit]
                     depth=curvature[i-1]
-                    aim=facing@V((sg*fan,-1,-depth))
+                    aim=facing@zrot(-sg*.263)@V((sg*fan,-1,-depth))
                     ordinary=ordinary.slerp(target_orientation(name,aim,ordinary),drape)
+                if k=='r' and digit=='thumb' and i==3 and pinch>0:
+                    # Oppose with the pad, along the haft. Rotate in the hand
+                    # frame after closing. Let go before the wrist lifts.
+                    flex_axis=V((.117,.506,-.37))
+                    weight=pinch*(1.-release)
+                    aligned=facing@wrap@flex_axis
+                    ordinary=Q(aligned.normalized(),aligned.length*weight)@ordinary
                 bind(name,ordinary)
     look(t,origin,delta,facing,gaze,nod,torsoPitch,lamp,cup_position)
     for k in bones.keys():
@@ -558,6 +658,108 @@ for side in ['l','r']:
     for arm in [False,True]:
         track=('Elbow ' if arm else 'Knee ')+side
         clothKeys[track]=gather('Tailored jacket' if arm else 'leg'+side,track,side,arm)
+
+# Each leg bends the cloth draped over it. At the front the two influence
+# fields add to one, so the lap can move in unison or on alternating strides.
+# Keep the facing, stitches, button loops and visible lip on the same pattern.
+def hip_drape():
+    from mathutils.bvhtree import BVHTree
+    coat='Tailored jacket'
+    data=scene.objects[coat].data
+    panel=BVHTree.FromPolygons([v.co for v in data.vertices],[list(f.vertices) for f in data.polygons])
+    for part in (coat,'Folded placket','Rolled piping','Placket stitches','Interlocked cord','Silk wrapped toggles'):
+        ob=scene.objects[part]
+        changes=[]
+        for v in ob.data.vertices:
+            x,y,h=v.co
+            if h>=.961 or abs(x)>.29:continue
+            depth=lim((.961-h)/.178)
+            rail=0.
+            if part!=coat:
+                edge=panel.ray_cast(V((x,-.264,h)),V((0,1,0)),.31)[0]
+                if edge is None:raise ValueError(('floating closure',part,x,y,h))
+                rail=edge.y-y
+                y=edge.y
+            a=abs(math.atan2(x/.215,(-y+.005)/.155))
+            front=1.-s(a,.798,1.547)
+            front2=1.-s(a,.61,1.74)
+            turn=sin(min(a,pi*.5))
+            side=s(a,.2,1.138)*(1.-s(a,1.49,1.897))
+            fold=s(depth,.03,.20)*(.00465*sin(15.49*depth+19*x+.55)+.00241*cos(19.5*depth-23*x))
+            inside=math.exp(-(x/.083)**2)
+            lift=.009*sin(depth*3.05)+depth*(.173+.002*cos(x*41)-.036*inside*depth)-.003*s(depth,0,.129)+fold
+            push=depth*(.048+.009*turn+.039*inside)+fold*.37
+            width=x*(.128*depth+.114*sin(pi*depth))*(1.-s(a,1.57,2.21))+.0173*side*depth*(1 if x>0 else -1)
+            roll=s(depth,0,.18)*rail
+            shift=V((width,-push*front2+roll*.91,lift*front+roll))
+            if shift.length<.00000002:continue
+            changes.append((v.index,shift,s(x,-.09615,.09615)))
+        for side in ['l','r']:
+            deltas=[(i,d*(w if side=='l' else 1-w)) for i,d,w in changes if w>0 and side=='l' or w<1 and side=='r']
+            if not deltas:continue
+            if not ob.data.shape_keys:ob.shape_key_add(name='Basis')
+            track='Hip '+side
+            key=ob.shape_key_add(name=track,from_mix=False)
+            for i,d in deltas:key.data[i].co+=d
+            values=flexion[track]
+            for j,value in enumerate(values):
+                if 0<j<N and abs(values[j-1]-value)+abs(values[j+1]-value)<.00000001:continue
+                key.value=value
+                key.keyframe_insert(data_path='value',frame=j+1,group='Lap')
+            if part==coat:
+                clothKeys[track]=dict(vertices=len(deltas),liftMM=round(1000*max(d.length for i,d in deltas),3),
+                    min=round(min(values),5),max=round(max(values),5),values=[round(v,6) for v in values])
+hip_drape()
+# Pin the cuffs and centre closure. The sleeve chart is unwrapped from
+# the armhole. The woven shell, binding and panel share the seam vertices.
+# Flatten two contacting patches instead of driving a sleeve into the chest.
+def sleeve_room(side):
+    ob=scene.objects['Tailored jacket']
+    name='Shoulder '+side
+    key=ob.shape_key_add(name=name,from_mix=False)
+    labels={}
+    uv=ob.data.uv_layers['UVMap'].data
+    for loop in ob.data.loops:
+        a,b=uv[loop.index].uv
+        k=loop.vertex_index
+        if k not in labels or labels[k][0]>a:labels[k]=(a,b)
+    def bell(t):return math.exp(-t*t) if abs(t)<3.1 else 0.
+    def c(t,a,b):return smooth(lim((t-a)/(b-a)))
+    sg=sign[side]
+    count=0
+    for v in ob.data.vertices:
+        i=v.index
+        u,t=labels[i]
+        p=v.co
+        x,y,z=sg*p.x*1000.,p.z*1000.,-p.y*1000.
+        if x<66. or y<934.:continue
+        if u<1.4:
+            hollow=c(x,101,149)*c(-z,52,97)*bell((y-1244)/52)
+            dx=-9.46*c(x,118,178)*c(y,1017,1086)*(1.-c(y,1143,1220))-8.04*hollow
+            dy=0.
+            dz=8.15*hollow
+        else:
+            n=(x-175)*.746+(y-1290)*.666
+            a=14.3*c(-n,27,71)*c(t,.038,.124)*(1.-c(t,.224,.313))
+            b=12.4*bell((x-320)/32)*bell((y-1030)/44)*bell((z-113)/53)
+            h=12.12*c(-z,16,68)*c(t,.01,.077)*c(265.-x,10,44)*bell((y-1216)/58)
+            dx=.746*a+.767*b+.796*h
+            dy=.666*a+.64*b
+            dz=.606*h
+        offset=V((sg*dx,-dz,dy))*.001
+        if offset.length<.00004:continue
+        key.data[i].co+=offset
+        count+=1
+    values=flexion[name]
+    assert len(values)==N+1
+    for i,value in enumerate(values):
+        if 0<i<N and abs(values[i-1]-value)+abs(values[i+1]-value)<1.e-8:continue
+        key.value=value
+        key.keyframe_insert(data_path='value',frame=i+1,group='Sleeve pressure')
+    clothKeys[name]=dict(vertices=count,liftMM=round(1000*max((v.co-key.data[v.index].co).length for v in ob.data.vertices),3),
+                min=round(min(values),5),max=round(max(values),5),values=[round(x,6) for x in values])
+for side in ('l','r'):sleeve_room(side)
+
 # Compress the two collar layers at their exposed edges. Keep the sewn
 # lower lip still. A softer shoulder above each seam takes up the slack.
 def fold_collar(ob_name,track,drop,length):
@@ -595,6 +797,55 @@ for (k,field,i),values in curves.items():
     fc.keyframe_points.foreach_set('co',[v for pair in data for v in pair])
     for p in fc.keyframe_points:p.interpolation='LINEAR'
     fc.update()
+# Seat pressure acts on the underside of the trouser panels only.
+# Pull the back into a broad load patch and iron the lower folds flat.
+# Apply through inverse blended skinning so the support survives export.
+def seat_fold(side):
+    frame=round(FPS*(plan['sit'][1]+.23))
+    scene.frame_set(1+frame)
+    bpy.context.view_layer.update()
+    ob=scene.objects['leg'+side]
+    mesh=ob.data
+    track='Seat '+side
+    k=ob.shape_key_add(name=track,from_mix=False)
+    lower=mesh.shape_keys.key_blocks['Knee '+side]
+    transforms={a.index:rig.pose.bones[a.name].matrix@bones[a.name].matrix_local.inverted() for a in ob.vertex_groups if a.name in bones}
+    changed=0
+    for v in mesh.vertices:
+        groups=[a for a in v.groups if a.weight>1e-7 and a.group in transforms]
+        if not groups:continue
+        m=Matrix(((0.,)*4,)*4)
+        scale=sum(a.weight for a in groups)
+        for a in groups:m+=transforms[a.group]*(a.weight/scale)
+        p=m@v.co.lerp(lower.data[v.index].co,flexion['Knee '+side][frame])
+        x,y,h=p
+        if h>=.563 or y<.123:continue
+        # Support line at 435 mm, eased off below the front lip of the stool.
+        a=lim((y-.133)/.154)
+        back=math.exp(-((y-.377)/.104)**2)
+        sink=(.018+.023*back)*s(y,.222,.351)
+        folded=h-sink
+        landing=.43534
+        top=max(folded,landing)+max(0.,.015-abs(folded-landing))**2/.060
+        drop=(top-h)*smooth(a)*(1.-s(h,.478,.562))
+        if abs(drop)<.0000001:continue
+        k.data[v.index].co+=m.to_3x3().inverted()@V((0,0,drop))
+        changed+=1
+    values=[]
+    for j in range(N+1):
+        t=j/FPS
+        sit=s(t,*plan['sit'])-s(t,*plan['rise'])
+        weight=s(sit,.625,.978)
+        values.append(round(weight,6))
+        if j!=0 and j!=N and not (plan['sit'][0]-.16<t<plan['sit'][1]+.16 or plan['rise'][0]-.16<t<plan['rise'][1]+.16):continue
+        k.value=weight
+        k.keyframe_insert(data_path='value',frame=j+1,group='Pressure')
+    lift=max((v.co-k.data[v.index].co).length for v in mesh.vertices)
+    print('Load on',track,changed,lift)
+    return dict(vertices=changed,liftMM=round(1000*lift,3),min=0.,max=1.,values=values)
+for side in ('l','r'):
+    clothKeys['Seat '+side]=seat_fold(side)
+scene.frame_set(1)
 events=[{'at':round(b,5),'what':'foot','point':gl(p)} for a,b,k,p,y,h in footsteps if b>0]
 events.extend([{'at':t,'what':'wood','point':gl(p)} for t,p in [(7.84,table),(37.37,dock)]])
 events.append({'at':tea['land'][1],'what':'bowl','point':gl(bowl_rest)})
@@ -604,8 +855,8 @@ assert bowl_error<.009,('bowl grip error',bowl_error)
 data=dict(lapTime=(tea['release'][1]+plan['rise'][0])*.5,attention=attention,pivots={k:gl(heads['Look_'+k]) for k in sign},footPhase=foot_phase,cloth=clothKeys,bowl=bowl_samples,teaError=bowl_error,seconds=N/FPS,fps=FPS,lantern=targets,checks=samples,events=events)
 (dest/'motion.json').write_text(json.dumps(data,separators=(',',':')),encoding='utf8')
 print('POSES',N+1,'gap',max((f[3] or 0) for f in targets))
-for f in [0,17,53,101,232,321,352,490,710,828,934,N]:
+for f in [0,17,53,101,232,321,352,490,710,828,862,934,1056,N]:
     scene.frame_set(1+f);bpy.context.view_layer.update()
     err=max((rig.pose.bones[k].head-V((v[0],-v[2],v[1]))).length for k,v in zip(['pelvis','head','foot_l','foot_r'],samples[f]))
-    if err>.002:raise AssertionError((f,'pose error',err,gl(rig.pose.bones['pelvis'].head),samples[f][:2]))
+    if err>.00002:raise AssertionError((f,'pose error',err,gl(rig.pose.bones['pelvis'].head),samples[f][:2]))
 

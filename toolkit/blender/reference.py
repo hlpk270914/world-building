@@ -29,6 +29,49 @@ def surface(name,color,rough=.52,metal=0):
 def shader(m):return m.node_tree.nodes.get('Principled BSDF') if m.node_tree else None
 t=o.get('time',0)
 hour=o.get('hour',c['clock']['startHour'])%24
+# Bind the pilot's fitted cut back to the editable rest pattern.
+# Keep the high mesh, its modifiers, all relative keys and armature.
+# UV splits in the runtime buffer may repeat a source coordinate.
+adapted={}
+def recut(panel,src,ob):
+    from mathutils.kdtree import KDTree
+    def floats(field,dtype=np.float32):
+        return np.frombuffer(base64.b64decode(panel[field]),dtype=dtype)
+    a=floats('original').reshape(-1,3)
+    b=floats('positions').reshape(-1,3)
+    bones=panel['bones']
+    ids=floats('index',np.uint16).reshape(-1,4)
+    weights=floats('weights').reshape(-1,4)
+    assert a.shape==b.shape and weights.shape==ids.shape and len(a)==len(ids)
+    tree=KDTree(len(a))
+    for i,p in enumerate(a):tree.insert(to_b(p),i)
+    tree.balance()
+    worst=changed=0
+    keys=ob.data.shape_keys
+    groups={}
+    for v in src.data.vertices:
+        _,j,d=tree.find(v.co)
+        worst=max(worst,d)
+        if d>.00001:raise ValueError(('pilot pattern mismatch',src.name,v.index,d))
+        delta=to_b(b[j]-a[j])
+        point=ob.data.vertices[v.index]
+        if delta.length>1.e-8:
+            changed+=1
+            point.co=v.co+delta
+            if keys:
+                for src_key,dst_key in zip(src.data.shape_keys.key_blocks,keys.key_blocks):
+                    dst_key.data[v.index].co=src_key.data[v.index].co+delta
+        if abs(float(sum(weights[j]))-1.)>.00012:raise ValueError('non-unit pilot weight')
+        groups.setdefault(tuple((bones[n],float(w)) for n,w in zip(ids[j],weights[j]) if w>0),[]).append(v.index)
+    before=[g for g in ob.vertex_groups if g.name in bones]
+    ix=list(range(len(src.data.vertices)))
+    for g in before:g.remove(ix)
+    for row,vertices in groups.items():
+        for name,w in row:
+            group=ob.vertex_groups.get(name) or ob.vertex_groups.new(name=name)
+            group.add(vertices,w,'REPLACE')
+    ob.data.update()
+    adapted[src.name]=dict(source=len(ix),edited=changed,maximumBasisDistanceMM=worst*1000)
 actors=[]
 if J.get('actor'):
     # Append the original action and materials. No web frame or proxy mesh for the keeper.
@@ -52,6 +95,8 @@ if J.get('actor'):
         pilot.name=guest['name']+' · evaluated world pose'
         s.collection.objects.link(pilot);pilot.matrix_world=matrix(guest['root'])
         jacket=surface(guest['name']+' coat',guest['coat'],.81)
+        patterns=guest.get('pattern',{})
+        covered=set()
         for a in actors:
             if a.type!='MESH':continue
             ob=a.copy();ob.data=a.data.copy();s.collection.objects.link(ob)
@@ -63,6 +108,11 @@ if J.get('actor'):
                 assert ob.data.shape_keys!=a.data.shape_keys
                 ob.data.shape_keys.animation_data_clear()
                 for key in list(ob.data.shape_keys.key_blocks)[1:]:key.value=guest['weights'].get(key.name,0.)
+            key=a.name.replace(' ','_')
+            if key in patterns:
+                recut(patterns[key],a,ob)
+                covered.add(key)
+        if covered!=set(patterns):raise ValueError(('missing pilot panels',sorted(set(patterns)-covered)))
         bpy.context.view_layer.update()
         def pose(bone):
             if bone.name in guest['pose']:
@@ -305,7 +355,7 @@ s.render.filepath=str(out/'cycles.png')
 bpy.context.view_layer.update()
 assert abs(2*atan(12/data.lens)-math.radians(f))<.00001
 assert 'FINISHED' in bpy.ops.render.render(write_still=True)
-(out/'reference.json').write_text(json.dumps(dict(source='high editable original',actorParts=len(actors),pilotBones=len(sync['pilot']),cast=len(sync.get('background',[])),
+(out/'reference.json').write_text(json.dumps(dict(source='high editable original',pilotPanels=adapted,actorParts=len(actors),pilotBones=len(sync['pilot']),cast=len(sync.get('background',[])),
     hemi=hemi,lights=len(sync['lights']),environment=hdr,transform='AgX, sRGB',linearExposure=sync['exposure'],ev=s.view_settings.exposure,
     lens=data.lens,verticalFov=f,camera=sync['cam'],seed=c['seed'],width=W,height=H,engine='Cycles CPU',samples=s.cycles.samples,denoising=s.cycles.denoiser,
     t=t,hour=hour,proceduralGeometry=len(sync['meshes']),artTextures=len(images),

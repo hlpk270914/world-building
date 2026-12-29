@@ -2,15 +2,19 @@ import * as T from 'three'
 import {Reflector} from 'three/examples/jsm/objects/Reflector.js'
 import {noise} from './core'
 import type {Context,Weather} from './core'
-import {ferryPosition,recentHits,mod} from './stroke.mjs'
+import {blade,boatPose,recentHits,mod} from './stroke.mjs'
 export {animateBoat} from './stroke.mjs'
 // Analytic, finite histories. Evaluating all previous events in a bounded time
 // window gives the same surface on seek, at 30 Hz playback, and after a pause.
 const water=Lshader()
 function Lshader(){return `
 uniform sampler2D tDiffuse;
-uniform float uTime,uDay,uRain,uWind,uShine,uWet,uSequence;
+uniform float uTime,uDay,uRain,uWind,uShine,uWet,uSequence,uWake;
 uniform vec3 uBoat,uSky,uSolar,uSun,uLamp,uBank;
+uniform mat4 uPaddle;
+uniform vec4 uBox;
+uniform vec4 uChine;
+uniform vec4 uBlade[11];
 uniform vec4 sources[15];
 varying vec3 wp;
 varying vec4 ref;
@@ -52,9 +56,46 @@ void main(){
  vec2 fineWind=vec2(vn(drift*vec2(34.,18.71)-t*.439),vn(drift.yx*vec2(23.,49.)+t*.47))-.5;
  float spatial=1.-smoothstep(.006,.047,length(fwidth(wp)));
  slope=.832*slope+(.72+.38*uWind)*(.069*longWind+.021*fineWind*spatial);
- vec2 wake=fan(d+vec2(2.49,0.),.284,.36)+.78*fan(d-vec2(1.73,0.),.45,.47);
- float chop=exp(-abs(abs(d.y)-.622)*9.)*(1.-smoothstep(.8,2.84,abs(d.x)));
- slope+=bank*(.129*wake+.069*chop*vec2(sin(d.x*14.),cos(d.y*28.7+t*5.)));
+ // Evaluate the passing hull in metres in its own moving frame. The
+ // profile and flare agree with the carvel planks, including pitch/heave.
+ vec2 body=vec2(dot(d,uChine.xy),dot(d,vec2(-uChine.y,uChine.x)));
+ float ax=clamp(abs(body.x)/2.652,0.,1.);
+ float q=clamp((.212-.246*pow(ax,2.88)-uBoat.y-uChine.z*body.x+uChine.w*body.y)/.616,0.,1.);
+ float beam=.679*(1.-.94*pow(ax,2.41))*(.534+.43*sin(q*1.9478)+.078*q);
+ float around=abs(body.y)-beam;
+ // Roll is only a valid depth correction along the finite planks.
+ // Clamping the profile coordinate alone extrapolated a tilted gunwale
+ // indefinitely through the canal. Keep the diverging wake independent.
+ float ends=smoothstep(.0,.126,q)*(1.-smoothstep(2.622,2.652,abs(body.x)));
+ float signSide=sign(body.y);
+ // Oblique bow shoulder, curling away along either side of the boat.
+ float bow=body.x+2.424;
+ vec2 rolling=vec2(p.x-.093*t,p.y+.03*sin(2.*p.x-.18*t));
+ float whorl=vn(rolling*vec2(4.82,9.13)+.34*longWind);
+ float bankShift=(whorl-.5)*.052+(small-.5)*.018;
+ float crossWater=around+bankShift;
+ float skin=exp(-abs(crossWater-.035)*12.)*ends;
+ float pressure=smoothstep(-.28,.22,bow)*(1.-smoothstep(.51,2.86,bow));
+ float rib=exp(-10.8*abs(crossWater-.104-.079*bow))*pressure;
+ float joinWave=exp(-17.*abs(crossWater-.12))*ends;
+ float contact=skin*.61+rib*.84+joinWave*.35;
+ // Vortices shed from the stern alternate their direction and widen
+ // with age. Warp them with the local current to break uniform bands.
+ float tail=body.x-1.78;
+ float age=max(0.,tail);
+ float train=smoothstep(-.89,1.03,tail)*exp(-age*.358);
+ float lane=.27+.135*age+.126*sin(age*2.73+2.*whorl+signSide*.819);
+ float driftEdge=abs(body.y)-lane+.271*(whorl-.5);
+ float eddy=train*exp(-abs(driftEdge)*2.716);
+ float stream=train*exp(-abs(body.y)/(.614+.167*age));
+ float crest=.142*sin(31.*crossWater-1.7*bow)*contact+.134*sin((crossWater-.12)*23.+bow*.59)*rib;
+ vec2 wake=fan(body+vec2(2.44,.0),.32,.344)+.84*fan(body-vec2(1.68,.0),.387,.373);
+ float chop=uWake*clamp(contact+.733*eddy,0.,1.);
+ float vPhase=12.17*driftEdge+6.*whorl+3.13*body.x-1.94*t;
+ vec2 localStress=vec2(-.46*crest+eddy*.099*sin(vPhase),signSide*(crest+.153*eddy*cos(vPhase)));
+ vec2 breakage=(.089*skin+.15*eddy+.049*stream+.132*rib)*(.471+whorl)*vec2(fineWind.x+.42*b.y,fineWind.y+.38*b.x);
+ vec2 work=.141*wake+localStress+breakage;
+ slope+=uWake*bank*vec2(dot(work,vec2(uChine.x,-uChine.y)),dot(work,uChine.xy));
  if(atten>.08){
    vec2 impacts=vec2(0.);
    for(int i=0;i<15;i++)impacts+=rings(p,sources[i]);
@@ -65,10 +106,52 @@ void main(){
    vec2 dropCenter=(tile+.28+.44*vec2(hash12(tile-7.3),hash12(tile.yx+3.)))/1.11;
    slope+=rings(p,vec4(dropCenter,age*.37,step(id,uRain)*.055))*atten*bank;
  }
+ // Follow the blade from its point of entry through the submerged
+ // part of the stroke. At lift the last patch expands and fades.
+ float turn=0.,lace=0.,splash=0.;
+ for(int i=0;i<2;i++){
+   vec2 q=p-sources[i].xy;
+   float age=sources[i].z;
+   float rad=length(q);
+   float ring=rad-.772*age-.023;
+   float env=smoothstep(0.,.037,age)*exp(-2.706*age);
+   splash+=env*(exp(-abs(ring)*42.)+.911*exp(-rad*10.16));
+   slope+=bank*env*exp(-25.4*abs(ring))*.093*cos(77.*ring)*q/(rad+.001);
+ }
+ if(abs(d.x-3.76)<3.06&&abs(d.y+.467)<1.993){
+   vec2 across=vec2(0.);
+   float strength=0.,wakeAge=0.;
+   for(int k=0;k<10;k++){
+     vec4 a=uBlade[k],b=uBlade[k+1];
+     vec2 ax=b.xy-a.xy;
+     float f=clamp(dot(p-a.xy,ax)/max(.000001,dot(ax,ax)),0.,1.);
+     vec4 hit=mix(a,b,f);
+     vec2 e=p-hit.xy;
+     float age=hit.z;
+     e+=.023*vec2(fineWind.x,whorl-.5)+.052*longWind;
+     float radial=dot(e,e)/(.025+.119*age);
+     float influence=hit.w*(1.-smoothstep(.0,1.709,age))*exp(-radial);
+     if(influence>strength){
+       strength=influence;
+       across=e;
+       wakeAge=age;
+     }
+   }
+   float r=length(across);
+   float dist=r-.056-.232*wakeAge;
+   float sweep=cos(68.*dist+4.*whorl)*exp(-abs(dist)*11.);
+   slope+=strength*(.104*sweep*across/(r+.001)+.092*fineWind+.077*longWind)*bank;
+   turn=strength*(.536+.464*cos(43.*dist+2.*whorl));
+   lace=exp(-abs(dist)*23.)*strength;
+ }
  // Flow is parallel to the wall at the waterline. A reflected component
  // of the bow wave dissipates as it travels back across the canal.
  float edge=1.-smoothstep(.0,.74,sideDist);
- slope+=vec2(.047,-.067)*fan(vec2(d.x,abs(d.y)+max(.0,2.*sideDist)),.393,.244)*edge;
+ slope+=uWake*vec2(.047,-.067)*fan(vec2(d.x,abs(d.y)+max(.0,2.*sideDist)),.393,.244)*edge;
+ vec2 ripple=vec2(
+    sin(169.*drift.y+22.4*drift.x+6.37*t+14.6*fineWind.x+6.8*longWind.y),
+    cos(135.4*sweep.x-114.6*sweep.y-8.71*t+9.*fineWind.y+7.41*longWind.x));
+ slope+=(.0031+.0097*uWind+.0148*chop)*ripple*spatial;
  slope*=vec2(.565+.435*bank,.18+.82*bank);
  vec3 N=normalize(vec3(slope.x,1.,slope.y));
  float nv=clamp(dot(view,N),0.,1.);
@@ -76,7 +159,7 @@ void main(){
  float fresnel=.042+.908*pow(1.-nv,4.36);
  vec2 surf=ref.xy/ref.w;
  vec2 delta=vec2(dot(slope,vec2(view.z,-view.x)),dot(slope,view.xz));
- vec2 uv=clamp(surf+delta*vec2(.093,.261)*(.41+atten*.59),.001,.999);
+ vec2 uv=clamp(surf+delta*vec2(.153,.369)*(.41+atten*.59),.001,.999);
  vec3 reflection=texture2D(tDiffuse,uv).rgb;
  float soft=.00057+.0011*(1.-atten);
  reflection=reflection*.71+.145*(texture2D(tDiffuse,uv+vec2(soft,-soft)).rgb+texture2D(tDiffuse,uv+vec2(-soft,soft)).rgb);
@@ -107,21 +190,120 @@ void main(){
  depth*=.465+.535*smoothstep(-.037,.726,sideDist+.271*shoal);
  depth+=vec3(.016,.017,.008)*(.21+.79*uDay)*exp(-abs(p.y-3.84)*1.19);
  depth+=.014*uSky*(1.-nv)*(.514+.486*bank);
- vec3 c=mix(depth,reflection,clamp(fresnel+.352-.19*nv,.045,.987));
+ // The oar has a finite thickness. Continue its bevel below the
+ // waterline through a refracted ray in local blade coordinates. Restrict
+ // this to the wet part. A water-plane graphic would detach on parallax.
+ float meniscus=0.,woodUnder=0.;
+ if(abs(d.x-3.26)<1.528&&abs(d.y+.46)<1.374){
+    vec3 cut=(uPaddle*vec4(wp,1.)).xyz;
+    vec3 ray=(uPaddle*vec4(refract(-view,N,.75),0.)).xyz;
+    vec3 box=uBox.xyz;
+    vec3 gap=abs(cut)-box+uBox.w;
+    float sd=length(max(gap,vec3(.0)))+min(max(gap.x,max(gap.y,gap.z)),.0)-uBox.w;
+    meniscus=exp(-146.*abs(sd));
+    // Slab intersection. Evaluate the rounded corners at the ray's
+    // entry to keep the effect inside the bevelled silhouette.
+    vec3 inv=1./(ray+mix(vec3(-1.),vec3(1.),step(vec3(0.),ray))*.000013);
+    vec3 nearBox=-cut*inv-box*abs(inv);
+    vec3 farBox=-cut*inv+box*abs(inv);
+    float enter=max(.0,max(max(nearBox.x,nearBox.y),nearBox.z));
+    float exitBox=min(farBox.x,min(farBox.y,farBox.z));
+    if(exitBox>enter){
+       vec3 contactPoint=cut+ray*min(enter+.009,.5*(enter+exitBox));
+       float edge=length(max(abs(contactPoint)-box+uBox.w,vec3(.0)));
+       woodUnder=(1.-smoothstep(.011,.019,edge))*exp(-12.36*enter)*(1.-smoothstep(.007,.304,enter));
+       float grain=vn(vec2(contactPoint.x*18.,(contactPoint.y+.6*contactPoint.z)*337.));
+       vec3 darkTimber=vec3(.057,.023,.011)*(.36+.64*grain)*(.094+.947*uDay);
+       depth=mix(depth,darkTimber,woodUnder);
+    }
+ }
+ vec3 c=mix(depth,reflection,clamp(fresnel+.352-.19*nv,.045,.987)*(1.-.76*woodUnder));
  c*=1.-.31*edge*(.663+.337*shoal);
  c+=vec3(.039,.046,.021)*patina*(.183+.817*uDay);
+ // A fine glint is resolved in the near field. The average angular
+ // variance of smaller facets widens the reflected source at distance.
+ // Both sunlight and mirrored geometry use the very same normal.
+ // A slow skiff entrains little air. Most of the trace comes from
+ // the reflected shore bending through the shear, not white foam.
  float fray=length(wake)+chop;
- float bead=smoothstep(.678,.938,.46*small+.54*vn((st+.39*fineWind)*146.))*spatial;
- c+=vec3(.256,.257,.216)*bead*min(1.,.907*fray+patina*.466)*(.06+.94*uDay);
+ float churn=uWake*clamp(.526*rib+.28*skin+.285*eddy+.134*stream+.078*fray,.0,1.)*bank;
+ float mixScale=.64*whorl+.36*small;
+ float thread=vn((rolling+.044*slope+.036*longWind)*vec2(15.7,29.13));
+ float tiny=vn((rolling+.008*slope+.038*longWind)*vec2(117.,167.));
+ float residue=(.84*thread+.16*tiny);
+ float weight=smoothstep(.263,.801,.624*mixScale+.376*thread);
+ float clots=smoothstep(.429,.714,weight*churn+.39*residue);
+ float beads=smoothstep(.695,.916,.84*tiny+.163*thread)*spatial;
+ float soda=churn*(.118*weight+.438*clots+.573*beads);
+ // Bubbles float with the current as the blade passes. Thresholds are
+ // filtered using the surface footprint (including steep grazing views).
+ float lift=clamp(1.191*splash+.763*lace+.254*turn+.323*meniscus,.0,1.);
+ vec2 spray=p+vec2(.0631*t,-.0191*t)+.049*longWind+.036*slope;
+ vec2 cell=mat2(.733,.681,-.681,.733)*spray*81.27;
+ vec2 patchID=floor(cell);
+ float id=hash12(patchID);
+ float radius=.035+.224*pow(hash12(-patchID*1.31),1.6);
+ vec2 centre=mix(vec2(radius),vec2(1.-radius),
+     vec2(id,hash12(patchID.yx-15.)));
+ vec2 airCoord=fract(cell)-centre;
+ float distToEdge=length(airCoord)-radius;
+ float blur=clamp(40.6*length(fwidth(wp)),.019,.38);
+ float pearls=(1.-smoothstep(-blur,blur,distToEdge))*smoothstep(.22,.81,residue);
+ float rim=smoothstep(-.481*radius,-.034*radius,distToEdge);
+ float topLight=clamp(.446+dot(airCoord,vec2(-.51,.866))/(radius+.031),.0,1.);
+ float fizzle=vn(mat2(.887,-.463,.463,.887)*spray*256.62);
+ float flecks=smoothstep(.681,.926,tiny*.41+.59*fizzle);
+ float patches=smoothstep(.291,.836,.516*thread+.324*whorl+.16*small);
+ soda+=lift*(pearls*(.146+.58*rim+.471*topLight)*(.23+.94*patches)
+       +(.58*beads+.479*flecks)*(.39+.793*patches)
+       +.046*weight+.158*smoothstep(.631,.89,residue));
+ vec3 air=mix(vec3(.141,.229,.216),vec3(.646,.694,.603),.427+.573*thread);
+ float scatter=arch*(.23+.77*occlusion);
+ c=mix(c,(.062+.821*uDay)*air*scatter,clamp(soda+.38*beads*patina,.0,.7));
+ // The bright and dark sides of each transient refracting ridge are
+ // visible against the dark bottom even when the opposite wall is unlit.
+ float peakWave=clamp(lace+.63*splash+.47*turn,0.,1.);
+ float rippleLight=clamp(.29-1.94*dot(slope,view.xz),0.,.92);
+ float crestLight=(.106+.387*thread+.173*tiny)*(.38+.62*rippleLight);
+ c*=1.-.453*meniscus-.336*peakWave*(1.-rippleLight);
+ c+=vec3(.267,.411,.388)*(.111+.889*uDay)*arch*(peakWave*crestLight+.359*meniscus)*rippleLight;
  float spec=clamp(dot(mirror,normalize(uSun)),0.,1.);
- c+=uSolar*(pow(spec,473.)*2.1+pow(spec,66.)*.072)*arch*occlusion;
+ float spread=mix(217.,1290.,spatial);
+ float peak=pow(spec,spread)*spread*.0047;
+ c+=uSolar*(peak+pow(spec,36.)*.047)*arch*occlusion;
  vec3 L=uLamp-wp;
  c+=vec3(1.,.346,.077)*uShine*pow(max(0.,dot(mirror,normalize(L))),84.)/(1.+.28*dot(L,L));
- c+=(.103*chop+.034*length(wake))*max(0.,small-.32)*(.19+uDay);
+ c+=(.027*chop+.015*uWake*length(wake))*max(0.,small-.32)*(.19+uDay);
  gl_FragColor=vec4(max(vec3(0.),c),1.);
  #include <tonemapping_fragment>
  #include <colorspace_fragment>
 }`}
+
+ // A long strip's bounding sphere wraps most of town. Clip the actual
+ // receiver in world space; otherwise a second view is shaded when every
+ // water pixel lies outside the camera. Work in the local XZ footprint.
+ // Conservatively cover all requested elevations before rejecting an edge.
+ function surface(fr:T.Frustum,left:number,right:number,near:number,far:number,low:number,high:number){
+    let poly=[[left,near],[right,near],[right,far],[left,far]]
+    for(const {normal:n,constant:c} of fr.planes){
+      const h=c+n.y*(n.y>0?high:low)+.012
+      let from=poly[poly.length-1],a=from[0]*n.x+from[1]*n.z+h
+      const out:number[][]=[]
+      for(const v of poly){
+        const b=v[0]*n.x+v[1]*n.z+h
+        if((a<0)!==(b<0)){
+          const t=a/(a-b)
+          out.push([from[0]+t*(v[0]-from[0]),from[1]+t*(v[1]-from[1])])
+        }
+        if(b>=0)out.push(v)
+        from=v;a=b
+      }
+      if(!out.length)return false
+      poly=out
+    }
+    return true
+ }
+
 // A shallow puddle on the stone apron has a different plane of reflection
 // from the canal. The proxy writes neither colour nor depth. It only runs
 // the reflected view ahead of the stone batches, with feedback disabled.
@@ -156,7 +338,7 @@ function pavement(ctx:Context,canal:Reflector,field:ApronField){
    field.wbApron.value=rt.texture
    field.wbApronLive.value=T.MathUtils.smoothstep(cam.position.y-plane.position.y,.034,.237)
  }
- const limits=new T.Box3(new T.Vector3(-7.39,.081,.73),new T.Vector3(7.39,1.013,3.715))
+ // Bounds include the shader's apronMask and the neighbouring treads.
  const frustum=new T.Frustum(),matrix=new T.Matrix4()
  return {
   update(high:boolean,rain:number){
@@ -171,7 +353,7 @@ function pavement(ctx:Context,canal:Reflector,field:ApronField){
     plane.position.y=Math.max(.011,Math.min(top,foot)-overlap*overlap/.652)
     field.wbApronLevel.value=plane.position.y
     frustum.setFromProjectionMatrix(matrix.multiplyMatrices(cam.projectionMatrix,cam.matrixWorldInverse))
-    plane.visible=!ctx.gray&&rain>.001&&cam.position.y>plane.position.y+.01&&frustum.intersectsBox(limits)
+    plane.visible=!ctx.gray&&rain>.001&&cam.position.y>plane.position.y+.01&&surface(frustum,-7.86,7.86,.68,3.76,plane.position.y-.46,Math.min(1.013,plane.position.y+.46))
     plane.frustumCulled=false
   },
   size:()=>[rt.width,rt.height,field.wbApronLive.value,plane.position.y],
@@ -179,7 +361,21 @@ function pavement(ctx:Context,canal:Reflector,field:ApronField){
   dispose(){scene.remove(receiver);plane.geometry.dispose();plane.dispose()}
  }
 }
+// Estimate the waterline on the actual moving blade from its lowest
+// support point and long axis. Historical samples are analytic, so they
+// have no dependence on render rate and are available immediately on seek.
+function immersed(t:number,boat:any,out:T.Vector4){
+ const p=blade(t,boat),{tilt,rotation}=boatPose(t,boat)
+ if(!p)throw Error('Missing lower support of sculling blade')
+ const axis=new T.Vector3(1,0,0).applyEuler(rotation).applyEuler(tilt)
+ const depth=-p.y,run=Math.min(.624,Math.max(0,p.y/Math.min(-.04,axis.y)))
+ p.addScaledVector(axis,-run)
+ return out.set(p.x,p.z,0,T.MathUtils.smoothstep(depth,0,.069))
+}
+const ages=[0,.068,.136,.214,.311,.443,.603,.811,1.043,1.336,1.708]
 export function river(ctx:Context,field:ApronField){
+ const scull=ages.map(()=>new T.Vector4())
+ const paddle=new T.Matrix4(),support=new T.Matrix4()
  const {scene,config}=ctx,boat=config.geometry.boat
  const local=ctx.story?.waveSources||[]
  const count=15+local.length
@@ -187,14 +383,20 @@ export function river(ctx:Context,field:ApronField){
  const impulses=Array.from({length:count},()=>new T.Vector4(0,0,0,0))
  const plane=new Reflector(new T.PlaneGeometry(156,9.24),{textureWidth:1152,textureHeight:648,clipBias:.00024,multisample:0,
  shader:{name:'Canal · finite wake',uniforms:{
- tDiffuse:{value:null},textureMatrix:{value:null},color:{value:null},uSequence:{value:0},uTime:{value:0},uDay:{value:1},uRain:{value:0},uWind:{value:0},uShine:{value:0},uWet:{value:1},
- uSun:{value:new T.Vector3()},uSolar:{value:new T.Color()},uSky:{value:new T.Color()},uBoat:{value:new T.Vector3()},uBank:{value:new T.Vector3(config.geometry.bridge,0,0)},uLamp:{value:new T.Vector3()},sources:{value:impulses}},
+ tDiffuse:{value:null},textureMatrix:{value:null},color:{value:null},uSequence:{value:0},uTime:{value:0},uDay:{value:1},uRain:{value:0},uWind:{value:0},uShine:{value:0},uWet:{value:1},uWake:{value:1},
+ uSun:{value:new T.Vector3()},uSolar:{value:new T.Color()},uSky:{value:new T.Color()},uPaddle:{value:paddle},uBox:{value:new T.Vector4(.312,boat.blade[1]*.5,boat.blade[2]*.5,boat.blade[3])},uBlade:{value:scull},uChine:{value:new T.Vector4()},uBoat:{value:new T.Vector3()},uBank:{value:new T.Vector3(config.geometry.bridge,0,0)},uLamp:{value:new T.Vector3()},sources:{value:impulses}},
  vertexShader:`uniform mat4 textureMatrix;varying vec4 ref;varying vec3 wp;
  void main(){wp=(modelMatrix*vec4(position,1.)).xyz;ref=textureMatrix*vec4(position,1.);gl_Position=projectionMatrix*viewMatrix*vec4(wp,1.);}`,
  fragmentShader:(ctx.gray?water.replace('max(vec3(0.),c)','vec3(.223+.087*dot(N,normalize(vec3(.3,1.,.7))))'):water).replace('sources[15]','sources['+count+']').replace('i<15;','i<'+count+';')}})
  plane.name='Canal';plane.rotation.x=-Math.PI/2;plane.position.set(0,0,7.817);scene.add(plane)
+ // A multi-view frustum is not a six-plane camera. Preserve the
+ // reflector if any view might see it.
+ plane.intersectsFrustum=f=>!('planes' in f)||surface(f,-78,78,7.817-4.62,7.817+4.62,0,0)
  const apron=pavement(ctx,plane,field)
  const m=plane.material as T.ShaderMaterial,u=m.uniforms
+ // The r188 constructor deep-clones every vector in a uniform array.
+ // Share the live storage explicitly, including the paddle transform.
+ u.sources.value=impulses;u.uBlade.value=scull;u.uPaddle.value=paddle
  let quality=''
  const drops=(config.sounds?.points||[]).filter((d:any)=>d.what==='drip')
  const glints=new T.BufferGeometry(),pos=new Float32Array(136*3)
@@ -270,7 +472,14 @@ export function river(ctx:Context,field:ApronField){
     local.forEach((e:any,i:number)=>impulses[15+i].set(e.point[0],e.point[2],mod(t-e.at,e.cycle),e.strength))
     u.uTime.value=t;u.uDay.value=day;u.uRain.value=weather.drizzle;u.uWind.value=weather.wind;u.uWet.value=weather.wet
     u.uSun.value.copy(dir);u.uSky.value.copy(sky);u.uSolar.value.copy(solar)
-    u.uBoat.value.copy(ferryPosition(t,boat));u.uLamp.value.copy(lamp);u.uShine.value=lit
+    for(let i=0;i<ages.length;i++)immersed(t-ages[i],boat,scull[i]).z=ages[i]
+    const {position,tilt,rotation}=boatPose(t,boat)
+    paddle.makeRotationFromEuler(tilt).setPosition(position)
+      .multiply(support.makeTranslation(boat.pin[0],boat.pin[1],boat.pin[2]))
+      .multiply(support.makeRotationFromEuler(rotation))
+      .multiply(support.makeTranslation(boat.blade[0]-.312,0,0)).invert()
+    u.uChine.value.set(Math.cos(tilt.y),-Math.sin(tilt.y),tilt.z,tilt.x)
+    u.uBoat.value.copy(position);u.uLamp.value.copy(lamp);u.uShine.value=lit
     const hits=recentHits(t,boat)
     for(const [i,e]of hits.entries()){
      const [x,,z]=e.point
@@ -304,7 +513,7 @@ export function river(ctx:Context,field:ApronField){
     glints.attributes.position.needsUpdate=true
   },
   memory(){const rt=plane.getRenderTarget();return rt.width*rt.height*12+apron.bytes()},
-  state(){return {apron:apron.size(),impulses:impulses.map(v=>v.toArray()),reflect:[plane.getRenderTarget().width,plane.getRenderTarget().height]}},
+  state(){return {apron:apron.size(),blade:u.uBlade.value[0].toArray(),impulses:u.sources.value.map((v:T.Vector4)=>v.toArray()),sourceBinding:u.sources.value===impulses&&u.uBlade.value===scull&&u.uPaddle.value===paddle,reflect:[plane.getRenderTarget().width,plane.getRenderTarget().height]}},
   dispose(){apron.dispose();plane.dispose();glints.dispose();flecks.material.dispose()}
  }
 }

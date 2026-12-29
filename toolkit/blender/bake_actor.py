@@ -13,9 +13,129 @@ assert rig.animation_data.action and len(face.data.shape_keys.key_blocks)>=4
 bpy.context.preferences.filepaths.save_version=0
 bpy.context.preferences.filepaths.use_auto_save_temporary_files=False
 s.frame_set(1)
+if job.get('adopted'):
+    # Measure the opened artist file, not the unedited procedural pattern.
+    bpy.context.view_layer.update()
+    graph=bpy.context.evaluated_depsgraph_get()
+    def bounds(ob):
+        ev=ob.evaluated_get(graph)
+        points=[ev.matrix_world@v.co for v in ev.data.vertices]
+        return [[min(p[i] for p in points),max(p[i] for p in points)] for i in range(3)]
+    (dest/'fit.json').write_text(json.dumps({o.name:bounds(o) for o in s.objects if o.type=='MESH'},indent=2))
 # Sample the actual evaluated skeleton. Make this export independent of a window or add-ons.
 bpy.ops.object.select_all(action='SELECT')
 bpy.context.view_layer.objects.active=rig
+def refine_profile(ref,defs):
+    """One more Catmull-Clark step on the chin and rolled pinna.
+
+    Every expression uses precisely the same stencils, including transition
+    edges. Eyelids, lips, crown, fingers and collar contacts keep their exact
+    approved positions. The editable cage stays in the studio file.
+    """
+    import bmesh
+    from mathutils import Vector
+    from math import fsum
+    bm=bmesh.new()
+    bm.from_mesh(ref)
+    bm.verts.index_update()
+    bm.faces.index_update()
+    bm.edges.index_update()
+    def zone(p):
+        u,h,d=abs(p.x)*1000,p.z*1000,-1000*p.y
+        return ((1468<h<1535 and u>71 and 21<d<57 and
+                 (h<1484 or h>1521 or d<30.4)) or
+                (1403<h<1454 and d>64 and u<62 and
+                 (h<1429 or u>46) and (u>27 or d>89)))
+    full=[f for f in bm.faces if zone(f.calc_center_median())]
+    edges=sorted({e for f in full for e in f.edges},key=lambda e:e.index)
+    affected=sorted({f for e in edges for f in e.link_faces},key=lambda f:f.index)
+    corners=sorted({v for e in edges for v in e.verts},key=lambda v:v.index)
+    if not full:raise ValueError('No profile patch at configured rest coordinates')
+    assert all(e.is_manifold for e in edges)
+    full=set(full)
+    # The weights are functions only of topology. Midpoint edges on the
+    # outer ring meet unrefined geometry without a crack or duplicate seam.
+    def mix(weights):
+        a={}
+        for stencil,w in weights:
+            for index,k in stencil.items():a[index]=a.get(index,0.)+k*w
+        assert abs(fsum(a.values())-1.)<1e-7
+        return dict(sorted(a.items()))
+    def avg(vs):
+        return dict(sorted((v.index,1./len(vs)) for v in vs))
+    centers={f:avg(f.verts) for f in affected}
+    mids={e:avg(e.verts) for e in edges}
+    st={}
+    for v in corners:
+        fs=sorted(v.link_faces,key=lambda f:f.index)
+        es=sorted(v.link_edges,key=lambda e:e.index)
+        n=len(fs)
+        if n<3 or len(es)!=n or any(f not in full for f in fs):continue
+        st[v]=mix([({v.index:1.},(n-3)/n)]+[(centers[f],1/(n*n)) for f in fs]+
+                  [(mids[e],2/(n*n)) for e in es])
+    originals=list(bm.verts)
+    groups=bm.verts.layers.deform.active
+    if groups is None:raise ValueError('Missing facial weights')
+    def sample(a,i,c):
+        return fsum(i[3*k+c]*w for k,w in a.items())
+    def add(weights):
+        v=bm.verts.new(tuple(sample(weights,defs[0],c) for c in range(3)))
+        st[v]=weights
+        g={}
+        for k,w in weights.items():
+            for key,value in originals[k][groups].items():g[key]=g.get(key,0.)+w*value
+        for key,value in sorted(g.items()):v[groups][key]=value
+        return v
+    mid={}
+    for e in edges:
+        fs=sorted(e.link_faces,key=lambda f:f.index)
+        mid[e]=add(mix([(mids[e],.5),(centers[fs[0]],.25),(centers[fs[1]],.25)])
+                       if all(f in full for f in fs) else mids[e])
+    layers=list(bm.loops.layers.uv.values())
+    assert layers and not ref.color_attributes and not ref.has_custom_normals
+    for f in affected:
+        center=add(centers[f])
+        ring=list(f.loops)
+        uv={l.vert:[l[k].uv.copy() for k in layers] for l in ring}
+        uv[center]=[sum((l[k].uv for l in ring),Vector((0.,0.)))/len(ring) for k in layers]
+        for l in ring:
+            if l.edge not in mid:continue
+            uv[mid[l.edge]]=[(l[k].uv+l.link_loop_next[k].uv)*.5 for k in layers]
+        def split(seq):
+            new=bm.faces.new(seq)
+            new.material_index=f.material_index
+            new.smooth=f.smooth
+            for l in new.loops:
+                for k,v in zip(layers,uv[l.vert]):l[k].uv=v
+        if all(l.edge in mid for l in ring):
+            for l in ring:split([l.vert,mid[l.edge],center,mid[l.link_loop_prev.edge]])
+        else:
+            for l in ring:
+                a,b=l.vert,l.link_loop_next.vert
+                if l.edge in mid:
+                    m=mid[l.edge]
+                    split([a,m,center]);split([m,b,center])
+                else:split([a,b,center])
+    for f in affected:bm.faces.remove(f)
+    for e in edges:
+        assert not e.link_faces
+        bm.edges.remove(e)
+    bm.verts.index_update()
+    assert all(v.index==i for i,v in enumerate(originals))
+    assert all(v.is_manifold for v in st)
+    count=len(bm.verts)
+    for j,values in enumerate(defs):
+        grown=values+[0.]*(3*count-len(values))
+        for v,a in st.items():
+            i=3*v.index
+            for k in range(3):grown[i+k]=sample(a,values,k)
+            if not j:v.co=grown[i:i+3]
+        defs[j]=grown
+    bm.normal_update()
+    bm.to_mesh(ref)
+    bm.free()
+    ref.update()
+    print('Profile refinement',len(full),len(affected),len(originals),'->',len(ref.vertices))
 def bake_shapes(ob):
     """Evaluate each expression on the same rest subdivision, then reattach the action."""
     src=ob.data
@@ -50,6 +170,10 @@ def bake_shapes(ob):
     for mod in list(ob.modifiers):
         if mod.type!='ARMATURE':ob.modifiers.remove(mod)
     arm.show_viewport=True
+    if ob.get('refineProfile',False):
+        before=len(ref.vertices)
+        refine_profile(ref,defs)
+        assert len(ref.vertices)>before
     ob.data=ref
     for i,(name,value,low,high) in enumerate(inputs):
         item=ob.shape_key_add(name=name,from_mix=False)

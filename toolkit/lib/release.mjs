@@ -278,16 +278,51 @@ export async function restore(slug,v,opts={}){
    return tag
  })
 }
-export function adopt(j,asset){
- assert(['scene','actor'].includes(asset)&&j.data.origin?.hashes,'use a verified restored project')
- const c=getProject(j)
- const name=asset==='scene'?'scene.blend':'keeper.blend',key=asset==='scene'?'modelSource':'actorSource'
- const original=j.at(j.data.origin.source+'/generated/'+name)
- assert(!c[key]&&exists(original),'editable source already active or not in this project')
+export async function adopt(j,asset,options={}){
+ assert(['scene','actor'].includes(asset),'asset must be scene or actor')
+ const c=getProject(j),scene=asset==='scene'
+ assert(scene||c.cast,'project has no performer')
+ const name=scene?'scene.blend':'keeper.blend',key=scene?'modelSource':'actorSource'
+ const dest='edit/'+name,active='project/assets/'+dest
+ if(options.sha256!==undefined||options.original){
+   // Only update a previously registered editable copy. Never discover or
+   // silently mark a new file, external dependency or unknown asset as public.
+   assert(options.original===true&&/^[a-f0-9]{64}$/.test(options.sha256||''),'confirm original edits with --original and --sha256')
+   assert.equal(c[key],dest,'adopt the editable file first')
+   const edits=j.at(active),manifest=j.at('project/assets.json'),log=j.at('project/process.md')
+   const list=obj(manifest),item=list.find(x=>x.path===dest)
+   assert(item?.public===true&&item.license==='original'&&item.source==='original','not a registered editable source')
+   assert.equal(sha(edits),options.sha256,'unconfirmed file contents')
+   assert.notEqual(item.sha256,options.sha256,'no change')
+   const proof=workspace(j,'adopt')
+   await blender(proof,'portable',{files:[edits]})
+   assert.equal(sha(edits),options.sha256,'file changed during inspection')
+   const before=item.sha256
+   item.bytes=Number(stat(edits).size);item.sha256=options.sha256
+   sourceRule(item);claim(j,manifest);claim(j,log)
+   json(manifest,list)
+   write(log,read(log)+'\n更新 '+asset+' 原创编辑副本。原校验值 '+before+'，新校验值 '+item.sha256+'。原有素材的许可及署名不变。\n')
+   console.log('registered '+active+' '+item.sha256)
+   return
+ }
+ assert(!c[key],'already active. For reviewed original edits use --original --sha256 <digest>')
+ let original,how
+ if(j.data.origin?.hashes){
+   const n=j.data.origin.source+'/generated/'+name
+   original=j.at(n)
+   assert.equal(sha(original),j.data.files[n]?.sha256,'fetched file changed')
+   how='pinned release'
+ }else{
+   const id=scene?'scene':'performer',step=j.data.steps[id]
+   assert(step&&valid(j,step,step.key),'build a valid editable source first')
+   original=join(stepDir(j,id),name)
+   assert(step.outputs.some(o=>j.at(o.path)===original&&o.sha256===sha(original)),'unverified editable source')
+   how='local build'
+ }
  const p=j.at('project/world.json');claim(j,p)
- register(j,{path:'edit/'+name,license:'original',public:true,source:'original',purpose:'editable '+asset+' from pinned release',author:'Original project',terms:'Source project terms and attribution in sources.json apply'},fs.readFileSync(original))
- c[key]='edit/'+name;json(p,c)
- console.log('active editable file project/assets/'+c[key])
+ register(j,{path:dest,license:'original',public:true,source:'original',purpose:'editable '+asset+' from '+how,author:'Original project',terms:'Source project terms and attribution in sources.json apply'},fs.readFileSync(original))
+ c[key]=dest;json(p,c)
+ console.log('active editable file '+active)
 }
 const npmCli=()=>join(path.dirname(process.execPath),'node_modules/npm/bin/npm-cli.js')
 export function lockedInstall(dst,d){
@@ -349,11 +384,23 @@ export async function isolatedRebuild(download,expected,base){
    return 'semantic signature'
  }
  const model=await compare(rebuilt,ref)
+ let performer
+ if(cfg.cast){
+   const p=join(dir,steps.performer.dir),motion=join(p,'motion.json')
+   performer={skin:await compare(join(dir,steps.skin.dir,'world.glb'),join(assets,'generated/actor.glb')),
+     raw:await compare(join(p,'raw.glb'),join(assets,'generated/actor-raw.glb')),motion:sha(motion)}
+   assert.equal(performer.motion,sha(join(download.src,'generated/motion.json')),'actor timeline mismatch')
+   // An artist source must survive packaging unchanged, including the editable rig.
+   if(cfg.actorSource)assert.equal(sha(join(p,'keeper.blend')),sha(join(assets,'generated/keeper.blend')),'edited character replaced')
+ }
+ if(cfg.modelSource)assert.equal(sha(join(dir,steps.scene.dir,'scene.blend')),sha(join(assets,'generated/scene.blend')),'edited stage replaced')
  const blenderJob=mkdir(join(d,'roundtrip'))
  const high=join(assets,'generated/scene.blend')
  // Use only the editable file from the freshly fetched LFS object.
  const task=json(join(blenderJob,'edit.json'),{model:cfg,source:high,runtime:bin,output:blenderJob})
- const result=command(join(bin,'blender',obj(join(to,'tools.lock.json')).blender.exe),['-b','--factory-startup','--disable-autoexec','--python-use-system-env','--offline-mode','--python-exit-code','3','--python',join(to,'blender/stage.py'),'--',task],{env,cwd:env.TMP,timeout:1800000})
+ const nativeHost=join(to,'blender','host')
+ if(process.platform==='win32'&&exists(join(nativeHost,'sitecustomize.py')))env.PYTHONPATH=nativeHost
+ const result=command(join(bin,'blender',obj(join(to,'tools.lock.json')).blender.exe),['-b','--factory-startup','--disable-autoexec','--python-use-system-env','--offline-mode','--threads','1','--python-exit-code','3','--python',join(to,'blender/stage.py'),'--',task],{env,cwd:env.TMP,timeout:1800000})
  write(join(blenderJob,'export.log'),result)
  const roundtrip=await compare(join(blenderJob,'raw.glb'),join(assets,'generated/raw.glb'))
  const video=(steps['sample-movie']||steps.movie).report.media
@@ -367,7 +414,7 @@ export async function isolatedRebuild(download,expected,base){
     const controls=await interactive(page,rerun)
     return {gpu:stats.gpu,coldMs:meta.coldMs,diff,web:sha(web),controls}
  }))
- const proof={...report,model,roundtrip,video,audit:{installed:audit.installed,materials:audit.materials},...player}
+ const proof={...report,model,performer,roundtrip,video,audit:{installed:audit.installed,materials:audit.materials},...player}
  json(join(d,'rebuild.json'),proof);return proof
 }
 export async function verifyRelease(j,v){

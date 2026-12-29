@@ -1,6 +1,6 @@
 import {corridor,protectLens} from './nav'
 import {garden} from './garden'
-import {silkPrint,splitBamboo,teaLabel} from './craft'
+import {silkPrint,splitBamboo,teaLabel,paperCoordinates} from './craft'
 import * as T from 'three'
 import {eachMesh,canvasMap,batch,seed} from './core'
 import type {Context,Fx} from './core'
@@ -8,6 +8,7 @@ import {river,animateBoat} from './river'
 import {lighting} from './sun'
 import {contact,footings} from './contact'
 import {cast} from './cast'
+import {pilotStation} from './tailor'
 // Original shop inscription. Coordinates carry brush pressure; for labels
 // and the couplet the player uses the embedded OFL face.
 const strokes:number[][][]=[
@@ -118,6 +119,34 @@ function fitStaticBounds(o:T.Mesh){
 // winding. Reindex the exact triangles into a separate, shadow-only layer.
 // Neither image resolution nor the set of surfaces changes. Keep animated,
 // transparent, cut-out, instanced and custom shadow casters on Three's path.
+// Merge only bit-identical *position* records for depth drawing. Keep
+// seam normals, tangents, colours and texcoords on the original colour mesh.
+function compactDepth(source:number[],indices:number[]){
+ const data=new Float32Array(source)
+ const words=new Uint32Array(data.buffer)
+ const count=data.length/3
+ let size=16
+ while(size<count*2)size*=2
+ const slots=new Uint32Array(size),remap=new Uint32Array(count)
+ let used=0
+ for(let i=0;i<count;i++){
+    const x=words[3*i],y=words[3*i+1],z=words[3*i+2]
+    let key=Math.imul(x,73856093)^Math.imul(y,19349663)^Math.imul(z,83492791)
+    key=(key^(key>>>16))&(size-1)
+    for(;;){
+       const old=slots[key]-1
+       if(old<0){
+         const j=used++
+         words[3*j]=x;words[3*j+1]=y;words[3*j+2]=z
+         slots[key]=j+1;remap[i]=j;break
+       }
+       if(words[3*old]===x&&words[3*old+1]===y&&words[3*old+2]===z){remap[i]=old;break}
+       key=(key+1)&(size-1)
+    }
+ }
+ for(let i=0;i<indices.length;i++)indices[i]=remap[indices[i]]
+ return new T.BufferAttribute(data.slice(0,3*used),3)
+}
 function depthCells(ctx:Context,excluded:Set<T.Object3D>){
  const {world,scene}=ctx
  const layer=29
@@ -130,10 +159,12 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
  if(lights.some(s=>s.camera.layers.mask!==1))return null
  const group=new T.Group()
  group.name='Static shadow cells'
- type Cell={v:number[],tri:number[],seen:Map<number,number>,side:T.Side}
+ type Cell={v:number[],tri:number[],seen:Map<number,number>,side:T.Side,exact:boolean}
  const blocks=new Map<number,Cell>(),p=new T.Vector3(),a=new T.Vector3(),b=new T.Vector3(),c=new T.Vector3()
  let vertices=0,triangles=0,casters=0
- const affected:T.Mesh[]=[]
+ const affected:T.Mesh[]=[],sources:T.Mesh[]=[]
+ const unit=new T.Matrix4()
+ let saved=0
  world.updateWorldMatrix(true,true)
  eachMesh(world,o=>{
    if(!o.castShadow||o instanceof T.InstancedMesh||o instanceof T.SkinnedMesh||o.morphTargetInfluences||!o.layers.isEnabled(0))return
@@ -145,6 +176,8 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
    if(/fern|silk|selvedge|leav|lichen|reedleaf|damask|linen|bark|willow|foliage/i.test(m.name))return
    const pos=g.getAttribute('position'),idx=g.index,count=idx?idx.count:pos.count
    if(!count||count%3)return
+   const exact=o.matrixWorld.equals(unit)&&pos.array instanceof Float32Array&&!pos.normalized&&m.depthWrite&&o.layers.isEnabled(20)
+   if(exact)sources.push(o)
    // Three's ordinary and distance depth shaders do not use rest attributes.
    const fetch=(point:T.Vector3,index:number)=>point.fromBufferAttribute(pos,index).applyMatrix4(o.matrixWorld)
    function emit(cell:Cell,v:T.Vector3,id:number){
@@ -173,19 +206,35 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
       // clusters. One cross-room triangle can enlarge an entire cell.
       const limit=near?.463:2.0
       const broad=a.distanceToSquared(b)>limit||a.distanceToSquared(c)>limit||b.distanceToSquared(c)>limit
-      const key=broad?-(m.side+1):((slab*3+m.side)*1024+ix+512)*1024+iz+512
+      const key=(exact?268435456:0)+(broad?-(m.side+1):((slab*3+m.side)*1024+ix+512)*1024+iz+512)
       let cell=blocks.get(key)
-      if(!cell){cell={v:[],tri:[],seen:new Map(),side:m.side};blocks.set(key,cell)}
+      if(!cell){cell={v:[],tri:[],seen:new Map(),side:m.side,exact};blocks.set(key,cell)}
       emit(cell,a,i);emit(cell,b,j);emit(cell,c,h)
    }
    affected.push(o);casters++;vertices+=pos.count;triangles+=count/3
  })
  if(!casters)return null
+ const pre=new T.Scene(),depthMaterials=new Map<T.Side,T.MeshDepthMaterial>()
+ pre.matrixWorldAutoUpdate=false
+ let depthFaces=0
+ const {renderer,cam}=ctx
+ function prime(){
+    if(depthFaces===0||renderer.getRenderTarget()!==null)return false
+    const active=renderer.shadowMap.enabled
+    try{
+       renderer.shadowMap.enabled=false
+       renderer.render(pre,cam)
+    }finally{renderer.shadowMap.enabled=active}
+    return true
+ }
+ function dispose(){for(const m of depthMaterials.values())m.dispose()}
  const colours=new Map<T.Side,T.MeshBasicMaterial>()
  let submitted=0
  for(const block of blocks.values()){
    const geom=new T.BufferGeometry()
-   geom.setAttribute('position',new T.Float32BufferAttribute(block.v,3));geom.setIndex(block.tri)
+   const compact=compactDepth(block.v,block.tri)
+   saved+=block.v.length/3-compact.count
+   geom.setAttribute('position',compact);geom.setIndex(block.tri)
    geom.computeBoundingBox();geom.computeBoundingSphere()
    let mat=colours.get(block.side)
    if(!mat){mat=new T.MeshBasicMaterial({side:block.side});colours.set(block.side,mat)}
@@ -204,13 +253,30 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
      }
      return original(f)
    }
+   if(block.exact){
+      // All saved positions are the same float32 values and use identity
+      // transforms in the main pass. Never substitute the rounded product of
+      // a node's matrix, even if its error seems invisible in world space.
+      let early=depthMaterials.get(block.side)
+      if(!early){
+         early=new T.MeshDepthMaterial({colorWrite:false,side:block.side})
+         depthMaterials.set(block.side,early)
+      }
+      const fill=new T.Mesh(geom,early)
+      fill.matrixAutoUpdate=false;fill.matrixWorldAutoUpdate=false
+      fill.intersectsFrustum=original
+      pre.add(fill)
+      depthFaces+=geom.index!.count/3
+      shell.layers.enable(20)
+   }
    group.add(shell);submitted+=geom.index!.count/3
  }
  if(submitted!==triangles)throw Error('opaque shadow topology changed')
  for(const original of affected)original.castShadow=false
  scene.add(group)
  for(const light of lights)light.camera.layers.enable(layer)
- return {casters,triangles,submitted,cells:blocks.size,lights:lights.length}
+ for(const o of sources)o.layers.disable(20)
+ return {prime,dispose,report:{casters,triangles,submitted,cells:blocks.size,lights:lights.length,saved,depthFaces,depthCells:pre.children.length}}
 }
 // Only solid plaster quads can hide a posed part. An authored name or a
 // box around a window is not sufficient. Verify two coplanar triangles
@@ -281,27 +347,103 @@ function wallCover(ctx:Context){
  return {update,hidden,info:()=>({panels:panels.length,tested,occluded})}
 }
 
+// Display calibration of the locked base textures. Preserve both the
+// glTF colour factor and the source tint (linear RGB in the extras).
+const calibration:Record<string,[string,string,number]>={
+  slate:['#aaa9a2','#b7bcc0',1],cobbles:['#b7bdbf','#a1adb8',1],roof:['#2c343b','#60666c',1],
+  lightwood:['#f9dfbf','#ffe8cc',2.76],beam:['#dbb09d','#c07f58',1],blackwood:['#7f6753','#796158',1],
+  deck:['#c2a48d','#b8926d',1],plaster:['#ece6d4','#ffefdd',1.68],canopy:['#322c24','#c5b8a7',1]
+}
+function gain(m:T.MeshStandardMaterial){
+ const spec=calibration[m.name]
+ if(!spec)return
+ const a=new T.Color(spec[0]),b=new T.Color(spec[1]).multiplyScalar(spec[2])
+ m.color.multiply(new T.Color(b.r/a.r,b.g/a.g,b.b/a.b))
+}
 function prepare(ctx:Context){
  const done=new Set<T.Material>(),glaze:T.MeshStandardMaterial[]=[],lit:T.MeshStandardMaterial[]=[]
  const gray=new T.MeshStandardMaterial({color:'#acaaa4',roughness:.72,side:T.DoubleSide})
  const fabrics=new Map<string,T.MeshStandardMaterial>()
+ const drapes=new Map<T.MeshStandardMaterial,T.MeshStandardMaterial>()
+ const wind={rack:0,curtain:0,rigid:0}
+ const glazes=new Map<T.Material,T.MeshStandardMaterial>()
+ function storage(o:T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>,m:T.MeshStandardMaterial,id:string){
+    let glaze=glazes.get(m)
+    if(!glaze){
+       glaze=m.clone();glaze.userData.vessel=true
+       if(m.name==='ink'){glaze.color.set('#243132');glaze.roughness=.32}
+       if(m.name==='lacquer')glaze.roughness=.306
+       glazes.set(m,glaze)
+    }
+    o.material=glaze
+    const g=o.geometry,pos=g.getAttribute('position')
+    if(!g.boundingBox)g.computeBoundingBox()
+    const b=g.boundingBox!,h=Math.max(.0005,b.max.y-b.min.y)
+    const field=new T.BufferAttribute(new Float32Array(pos.count*4),4)
+    const belly=id.startsWith('Tea caddy')
+    for(let i=0;i<pos.count;i++){
+       const t=(pos.getY(i)-b.min.y)/h
+       field.setXYZW(i,pos.getX(i),pos.getZ(i),t,belly?1:0)
+    }
+    g.setAttribute('_wbWheel',field)
+ }
+ const posts=new Map<T.MeshStandardMaterial,T.MeshStandardMaterial>()
+ const carved=new Map<T.MeshStandardMaterial,T.MeshStandardMaterial>()
+ function roundPost(o:T.Mesh,m:T.MeshStandardMaterial){
+    const arm=!!o.userData.filletStations
+    const table=arm?carved:posts
+    let finish=table.get(m)
+    if(!finish){
+       finish=m.clone();table.set(m,finish)
+       finish.userData.turned=arm?'arch':'shaft'
+       finish.normalScale.multiplyScalar(arm?.54:.564)
+    }
+    o.material=finish
+ }
  const silks=new Map<string,T.MeshStandardMaterial>()
  const prints=new Map<number,T.CanvasTexture>()
- const scrolls=Array.from({length:6},(_,i)=>new T.MeshStandardMaterial({map:teaLabel(i),roughness:.837}))
+ const scrolls=new T.MeshStandardMaterial({map:teaLabel(),roughness:.837})
+ scrolls.name='Shop labels'
  let idx=0,idxLabel=0
  eachMesh(ctx.world,o=>{
    const m=o.material,n=m.name,id=o.userData.worldID||''
    o.castShadow=!['glow','wick','lampshade','bar','glass'].includes(n);o.receiveShadow=true
    if(ctx.gray&&n!=='glass'){o.material=gray;return}
-   if(id.startsWith('Tea scroll')){o.material=scrolls[o.userData.seal??(idxLabel++*5)%6];return}
+   if(id.startsWith('Tea scroll')){
+      paperCoordinates(o,o.userData.seal??(idxLabel++*5)%6)
+      o.material=scrolls;return
+   }
+   // Dye alone is not a motion channel. The same indigo and selvedge
+   // are used on tightly tied bundles and on fixed edges of the books.
+   if(/^(?:Curtain|Bound silk edge|Silk hem|Silk heading|Heading tab)(?:\.\d+)?$/.test(id)){
+      let drape=drapes.get(m)
+      if(!drape){
+         drape=m.clone()
+         drape.userData.wbCloth='curtain'
+         if(n==='silk')drape.side=T.DoubleSide
+         drapes.set(m,drape)
+      }
+      wind.curtain++;o.material=drape;return
+   }
    if(id.startsWith('Dyers cloth')){
+      wind.rack++
+      // Distance from the top of this cloth, measured before any batch
+      // transform. Clamp the entire turn over the rod. All folds below
+      // the first 58 mm are free to move.
+      const g=o.geometry,p=g.getAttribute('position')
+      const slack=new T.BufferAttribute(new Float32Array(p.count),1)
+      let top=-Infinity
+      for(let i=0;i<p.count;i++)top=Math.max(top,p.getY(i))
+      for(let i=0;i<p.count;i++)slack.setX(i,T.MathUtils.smoothstep(top-p.getY(i),.058,.88))
+      g.setAttribute('_wbHang',slack)
      let fabric=fabrics.get(n)
      if(!fabric){
        fabric=m.clone();fabric.name=n==='linen'?'linenChalk':'linenIndigo'
-       fabric.side=T.DoubleSide;fabrics.set(n,fabric)
+       fabric.userData.wbCloth='rack';fabric.side=T.DoubleSide;fabrics.set(n,fabric)
      }
      o.material=fabric;return
    }
+   if(n==='selvedge'||n==='linenIndigo')wind.rigid++
    if(id.startsWith('Oiled silk')){
      const serial=Number(id.split('.')[1]||0)
      const design=n==='glow'?0:([1,0,2,1,2,1,0][serial]??(serial+Math.floor(serial/3))%3)
@@ -324,34 +466,226 @@ function prepare(ctx:Context){
      const relief=map.clone();relief.colorSpace=T.NoColorSpace;relief.needsUpdate=true
      o.material=new T.MeshStandardMaterial({map,roughness:v?.794:.48,bumpMap:relief,bumpScale:v?.0002:.0028});return
    }
-   if(done.has(m))return
+   const shaft=((/^Porch post(?:\.\d+)?$/.test(id)&&n==='beam')||!!o.userData.filletStations)&&!!m.map&&!!o.geometry.getAttribute('uv')
+   const caddy=/^(Tea caddy|Tea cork|Tea lid|Lid lip|Caddy shoe)(?:\.\d+)?$/.test(id)&&/^(ink|lacquer|pottery|earthenware)$/.test(n)
+   if(done.has(m)){if(shaft)roundPost(o,m);if(caddy)storage(o,m,id);return}
    done.add(m)
    for(const t of [m.map,m.normalMap,m.roughnessMap,m.metalnessMap,m.aoMap])if(t)t.anisotropy=8
    if(m.userData.tint){
-    m.color.fromArray(m.userData.tint)
-    if(n==='slate')m.color.set('#b7bcc0')
-    if(n==='cobbles')m.color.set('#a1adb8')
-    if(n==='roof')m.color.set('#60666c')
-    if(n==='lightwood')m.color.set('#ffe8cc').multiplyScalar(2.76)
-    if(n==='beam')m.color.set('#c07f58')
-    if(n==='blackwood')m.color.set('#796158')
-    if(n==='deck')m.color.set('#b8926d')
-    if(n==='plaster')m.color.set('#ffefdd').multiplyScalar(1.68)
+    m.color.multiply(new T.Color().fromArray(m.userData.tint))
+    gain(m)
     m.aoMapIntensity=.76
    }
+   if(shaft)roundPost(o,m)
+   if(caddy)storage(o,m,id)
    if(n==='glass'){m.opacity=.186;m.side=T.DoubleSide;m.transparent=true;m.depthWrite=false;m.roughness=.16;glaze.push(m)}
    if(['glow','wick','bar','lampshade','paperDusk','paperEmber'].includes(n))lit.push(m)
-   if(n==='canopy'){const fibre=splitBamboo();m.roughness=.671;m.color.set('#c5b8a7');m.map=fibre.map;m.normalMap=fibre.normal;m.normalScale.set(.71,.71)}
+   if(n==='canopy'){const fibre=splitBamboo();m.roughness*=.671/.64;gain(m);m.map=fibre.map;m.normalMap=fibre.normal;m.normalScale.set(.71,.71)}
    if(n==='silk'||n==='fern'||n==='canopy')m.side=T.DoubleSide
    if(n==='tea'){m.roughness=.124;m.side=T.DoubleSide;m.metalness=0}
  })
- return {glaze,lit}
+ return {glaze,lit,wind}
 }
+function cupSlopes(motion:Context['motion'],radius:number){
+ const positions:number[][]=motion.bowl.map((row:any)=>row[0]),fps=motion.fps
+ const steps=8,dt=1/(fps*steps),n=positions.length-1
+ // The bowl stays upright. Estimate the translating frame's acceleration
+ // from the exported bake, including vertical motion. Two damped modes
+ // are an approximation to slosh, not a general fluid simulation.
+ const a=positions.map((p,i)=>p.map((q,k)=>i===0||i===n?0:
+     (positions[i+1][k]+positions[i-1][k]-2*q)*fps*fps))
+ const result=[[0,0]],length=radius*.674
+ let x=0,z=0,vx=0,vz=0
+ for(let i=0;i<n;i++)for(let k=1;k<=steps;k++){
+    const u=(k-.5)/steps
+    const force=(j:number)=>a[i][j]+(a[i+1][j]-a[i][j])*u
+    const gravity=9.81+force(1)
+    if(gravity<=0)throw Error('unsupported bowl acceleration')
+    vx-=dt*((gravity*x+force(0))/length+8.85*vx)
+    vz-=dt*((gravity*z+force(2))/length+8.85*vz)
+    x+=vx*dt;z+=vz*dt
+    result.push([x,z])
+ }
+ return result
+}
+// Inner wall of the turned bowl, in units of its nominal radius. Split at
+// the same two shoulders as the lathe in the quay recipe.
+function bore(y:number){
+ return y<.47?.593+(.82-.593)*(y-.271)/.199:
+    y<.79?.82+.102*(y-.47)/.32:.922+.012*(y-.79)/.129
+}
+function displacement(r:number,p:number,y:number,x:number,z:number,tiltX:number,tiltZ:number,level:number,out:T.Vector3){
+ const rise=(x*tiltX+z*tiltZ)/r
+ const base=y/r+level
+ // Keep the radial fraction relative to the inner profile. Intersect the
+ // inclined sheet with one linear wall segment at a time. In particular
+ // the tiny overlap of the wet rim with the pot is never lost on a downswing.
+ const mid=.102/.32
+ let k=(.82+mid*(base-.47))/(p-mid*rise)
+ const h=base+rise*k
+ if(h<.47){
+    const q=(.82-.593)/.199
+    k=(.82+q*(base-.47))/(p-q*rise)
+ }else if(h>.79){
+    const q=.012/.129
+    k=(.922+q*(base-.79))/(p-q*rise)
+ }
+ out.set(x*k,(base+rise*k)*r,z*k)
+}
+function steeping(ctx:Context,bowl:T.Group){
+ const parts:T.Mesh[]=[]
+ eachMesh(bowl,o=>{
+    if(/^(Tea|Infusion bead)(?:\.\d+)?$/.test(o.userData.worldID||''))parts.push(o)
+ })
+ const disc=parts.find(o=>/^Tea(?:\.|$)/.test(o.userData.worldID))
+ if(!disc)throw Error('missing bowl interface')
+ const beads=parts.filter(o=>o!==disc).map(mesh=>({mesh,point:mesh.position.clone()}))
+ parts.forEach(o=>o.userData.dynamic=true)
+ const geo=disc.geometry
+ const source=geo.getAttribute('position'),moving=new T.Float32BufferAttribute(new Float32Array(3*source.count),3)
+ // Shared glTF accessors (especially normals) are read-only.
+ geo.setAttribute('position',moving.setUsage(T.DynamicDrawUsage))
+ geo.setAttribute('normal',new T.Float32BufferAttribute(new Float32Array(3*source.count),3).setUsage(T.DynamicDrawUsage))
+ const v=new T.Vector3(),rest=Array.from({length:source.count},(_,i)=>new T.Vector3().fromBufferAttribute(source,i))
+ const r=Math.max(...rest.map(p=>Math.hypot(p.x,p.z)))/.89
+ if(Math.abs(r-.062)>.0001||Math.abs(Math.min(...rest.map(p=>p.y))/r-.646)>.001)throw Error('rebuild the carried bowl profile')
+ const wall=rest.map(p=>bore(p.y/r))
+ const curves=cupSlopes(ctx.motion,r),end=curves.length-1
+ const peak=curves.reduce((largest,[x,z])=>Math.max(largest,Math.hypot(x,z)),0)
+ const peakAt=curves.findIndex(([x,z])=>Math.hypot(x,z)===peak)/(8*ctx.motion.fps)
+ if(!Number.isFinite(peak)||peak>.25)throw Error('revisit bowl headroom or hand acceleration')
+ let lastX=NaN,lastZ=NaN,low=0,high=0
+ function tick(t:number){
+   const phase=(t%ctx.motion.seconds)*ctx.motion.fps*8
+   const i=Math.min(end-1,Math.floor(phase)),s=phase-i
+   const a=curves[i],b=curves[i+1]
+   let tx=a[0]+(b[0]-a[0])*s,tz=a[1]+(b[1]-a[1])*s
+   if(Math.abs(tx)+Math.abs(tz)<1.e-7)tx=tz=0
+   if(lastX===tx&&lastZ===tz)return
+   lastX=tx;lastZ=tz
+   // Second-order volume correction for a flared wall.
+   const shift=-.5*(.102/.32)*bore(.646)*(tx*tx+tz*tz)
+   low=Infinity;high=-Infinity
+   for(let j=0;j<rest.length;j++){
+     const p=rest[j]
+     displacement(r,wall[j],p.y,p.x,p.z,tx,tz,shift,v)
+     moving.setXYZ(j,v.x,v.y,v.z)
+     low=Math.min(low,v.y);high=Math.max(high,v.y)
+   }
+   for(const {mesh,point:p} of beads){
+     displacement(r,bore(p.y/r),p.y,p.x,p.z,tx,tz,shift,mesh.position)
+     mesh.updateMatrix()
+   }
+   if(high>=.918*r||low<=.304*r)throw Error('bowl level out of range')
+   moving.needsUpdate=true
+   geo.computeVertexNormals()
+   geo.computeBoundingBox();geo.computeBoundingSphere()
+ }
+ tick(0)
+ return {tick,info:()=>({tilt:[lastX,lastZ],low,high,freeboard:.919*r-high,count:rest.length,beads:beads.length,peak,peakAt})}
+}
+// Asset fetch and texture decoding can finish in different orders on two
+// cold starts. Three's default opaque sort uses material.id, which reflects
+// completion order. Use assembly order for exact-depth ties on coplanar trim.
+// Preserve the renderer's grouping, depth and transparent ordering rules.
+function orderSurfaces(ctx:Context){
+ const materials:number[]=[],objects:number[]=[]
+ let count=0,ink=0
+ ctx.scene.traverse(o=>{
+    objects[o.id]=++count
+    if(o instanceof T.Mesh||o instanceof T.Line||o instanceof T.Points)
+       for(const m of Array.isArray(o.material)?o.material:[o.material]){
+          if(!materials[m.id])materials[m.id]=++ink
+       }
+ })
+ const code=(a:any)=>materials[a.material.id]??(ink+a.material.id)
+ const key=(a:any)=>objects[a.id]??(count+a.id)
+ const order=(a:any,b:any)=>a.groupOrder-b.groupOrder||a.renderOrder-b.renderOrder
+ ctx.renderer.setOpaqueSort((a:any,b:any)=>order(a,b)||code(a)-code(b)||a.materialVariant-b.materialVariant||a.z-b.z||key(a)-key(b))
+ ctx.renderer.setTransparentSort((a:any,b:any)=>order(a,b)||b.z-a.z||key(a)-key(b))
+}
+
+// Stationary panels, roof timbers, jars, shelves, stone and wood intercept
+// light from the seven fixed silk pendants. Evaluate visibility from the
+// actual mesh once while the scene loads. Keep moving lights and actors out
+// of this cache. The carried lantern has its own live shadow pass.
+function fixedVisibility(ctx:Context,lamps:T.PointLight[]){
+ const {scene,world,renderer}=ctx
+ if(ctx.gray)return null
+ const side=256,rows=lamps.length,extent=1.164,mask=22
+ if(rows!==7)throw Error('unexpected number of fixed pendants')
+ const target=new T.WebGLRenderTarget(side*6,side*rows,{
+   type:T.HalfFloatType,format:T.RGBAFormat,depthBuffer:true,
+   minFilter:T.LinearMipmapLinearFilter,magFilter:T.LinearFilter,generateMipmaps:false})
+ const angles=[
+    [1,0,0,0,1,0],[-1,0,0,0,1,0],[0,1,0,0,0,-1],[0,-1,0,0,0,1],[0,0,1,0,1,0],[0,0,-1,0,1,0]]
+ const view=new T.PerspectiveCamera(2*Math.atan(extent)*180/Math.PI,1,.035,10.25)
+ view.layers.set(mask)
+ const moments=new T.ShaderMaterial({
+   side:T.DoubleSide,
+   vertexShader:`
+    varying vec3 wbOffset;
+    void main(){
+      vec4 p=modelMatrix*vec4(position,1.);
+      gl_Position=projectionMatrix*viewMatrix*p;
+      wbOffset=p.xyz-cameraPosition;
+    }`,
+   fragmentShader:`
+    varying vec3 wbOffset;
+    void main(){
+      float d=length(wbOffset);
+      // The emitter includes the ribs, silk and both caps within 0.29m.
+      if(d<.29)discard;
+      float k=exp(2.13*(min(4.46,d)-2.23));
+      gl_FragColor=vec4(k,k*k,-1./k,1./(k*k));
+    }`})
+ const shell=new T.Mesh(new T.BoxGeometry(10,10,10),moments)
+ shell.layers.set(mask);shell.renderOrder=1000
+ const keep:T.Mesh[]=[]
+ const old=renderer.getRenderTarget(),override=scene.overrideMaterial,bg=scene.background
+ const shadow=renderer.shadowMap.enabled
+ try{
+   world.updateWorldMatrix(true,true)
+   eachMesh(world,o=>{
+      if(o.material.transparent||o instanceof T.SkinnedMesh||o instanceof T.InstancedMesh)return
+      for(let p:T.Object3D|null=o;p&&p!==world;p=p.parent)if(p.userData.dynamic||p.animations?.length)return
+      // Exclude meshes in remote cells before material override.
+      const g=o.geometry
+      if(!g.boundingSphere)g.computeBoundingSphere()
+      const b=g.boundingSphere!.clone().applyMatrix4(o.matrixWorld)
+      if(lamps.every(light=>b.distanceToPoint(light.position)>4.42))return
+      o.layers.enable(mask);keep.push(o)
+   })
+   scene.add(shell)
+   renderer.shadowMap.enabled=false;scene.background=null;scene.overrideMaterial=moments
+   target.scissorTest=true
+   for(const [row,light]of lamps.entries()){
+      view.position.copy(light.position);shell.position.copy(view.position)
+      for(const [i,[x,y,z,a,b,c]] of angles.entries()){
+         target.viewport.set(i*side,row*side,side,side);target.scissor.copy(target.viewport)
+         view.up.set(a,b,c);view.lookAt(view.position.clone().add(new T.Vector3(x,y,z)))
+         // Generate the filter hierarchy only after the 42nd face.
+         target.texture.generateMipmaps=row===rows-1&&i===5
+         renderer.setRenderTarget(target);renderer.render(scene,view)
+      }
+   }
+   return {tex:target.texture,bytes:()=>target.width*target.height*(4+8*4/3),dispose:()=>target.dispose(),info:{side,rows,casters:keep.length}}
+ }catch(error){target.dispose();throw error}
+ finally{
+   scene.remove(shell);shell.geometry.dispose();moments.dispose()
+   scene.overrideMaterial=override;scene.background=bg;renderer.shadowMap.enabled=shadow
+   for(const o of keep)o.layers.disable(mask)
+   renderer.setRenderTarget(old)
+ }
+}
+
 export function decorate(ctx:Context):Fx{
  const {scene,config,world,gray}=ctx
  const get=(name:string)=>{const o=world.getObjectByName(name);if(!o)throw Error('assembly '+name);return o as T.Group}
  const left=get('ShutterL'),right=get('ShutterR'),ferry=get('Ferry'),scull=get('Scull'),lamp=get('TravelLamp')
  const gates=[get('LockEast'),get('LockWest')]
+ const vessel=get('TeaBowl'),head=ctx.actor.scene.getObjectByName('head')!
+ const infusion=steeping(ctx,vessel)
  const finishes=prepare(ctx)
  const soles=footings(ctx)
  // Extract footprints before combining surfaces. The top boards include
@@ -390,6 +724,7 @@ export function decorate(ctx:Context):Fx{
     walls.push([min.x,max.x,min.z,max.z])
     footprints[label]=(footprints[label]||0)+1
  })
+ const station=pilotStation(ferry)
  if(!ctx.skipBatch){
    for(const group of [left,right,scull,ferry,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')])batch(group)
    batch(world,undefined,9.4)
@@ -399,7 +734,7 @@ export function decorate(ctx:Context):Fx{
    })
  }
  const grove=garden(ctx,ctx.config.geometry.bankTrees,true)
- const actors=cast(ctx,ferry,scull,lamp,pavements,blockers.hidden)
+ const actors=cast(ctx,ferry,scull,lamp,pavements,station,blockers.hidden)
  const lens=protectLens(ctx.cam,[world,ctx.actor.scene,...scene.children.filter(o=>o.name.startsWith('Visitor '))],actors.influenceBoxes)
  const allowed=(v:T.Vector3)=>clear(v.x,v.z)
  eachMesh(lamp,o=>{o.castShadow=false})
@@ -423,14 +758,17 @@ export function decorate(ctx:Context):Fx{
  const stern=work?new T.PointLight(work.color,0,1.61,1.813):null
  if(stern){stern.position.fromArray(work.position);ferry.add(stern)}
  const occlusion=contact(ctx)
- const env=lighting(ctx,occlusion)
+ const shadows=fixedVisibility(ctx,warm)
+ const env=lighting(ctx,{uniforms:{...occlusion.uniforms,wbFixed:{value:shadows?.tex??null}}})
  env.install(scene)
  const depth=ctx.skipBatch||gray?null:depthCells(ctx,new Set([left,right,ferry,scull,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')]))
  const water=river(ctx,env.uniforms)
+ orderSurfaces(ctx)
  const clear=(x:number,z:number)=>!walls.some(([xa,xb,za,zb])=>x>xa-.143&&x<xb+.143&&z>za-.143&&z<zb+.143)
  let previous=true,angle=1,lastTime=-1,phase=0,wet=0
  const origin=new T.Vector3()
  return {
+  primeDepth:depth?.prime,
   tick(t,active,w,quality,h,dt){
    if(ctx.showcase&&Math.abs(t-lastTime)>.12||lastTime<0)angle=active?1:0
    if(active!==previous&&ctx.showcase&&dt===0)angle=active?1:0
@@ -448,7 +786,7 @@ export function decorate(ctx:Context):Fx{
      const visible=T.MathUtils.smoothstep(crossing,Math.abs(x)-8.1,Math.abs(x)-4.28)
      gate.position.y=3.29*visible*(1-T.MathUtils.smoothstep(crossing,a,b))
    }
-   actors.tick(t,observation.guests,dt>.36)
+   actors.tick(t,observation.guests,dt>.36);infusion.tick(t)
    if(ctx.freeLook){
      lens.refresh()
      lens.resolve(ctx.cam.position,allowed);ctx.cam.updateMatrixWorld()
@@ -456,6 +794,8 @@ export function decorate(ctx:Context):Fx{
    glow.position.copy(lamp.position);glow.position.y+=.186
    origin.copy(glow.position)
    const e=env.uniforms
+   e.wbCup.value.copy(vessel.position);e.wbHead.value.setFromMatrixPosition(head.matrixWorld)
+   warm.forEach((v,i)=>e.wbPend.value[i].copy(v.position))
    e.wbPads.value=actors.pads;e.wbLap.value=actors.lapPoints
    e.wbFootL.value.copy(actors.feet[0]);e.wbFootR.value.copy(actors.feet[1]);e.wbToes.value=actors.toes;e.wbLamp.value.copy(glow.position)
    glow.intensity=gray?0:(.184+live*.556)*(1+.025*Math.sin(t*11.2)+.012*Math.sin(t*24.1))
@@ -504,7 +844,7 @@ export function decorate(ctx:Context):Fx{
     }
     try{return {...grip,pilot:actors.crew(pose)}}finally{pose(Math.max(0,lastTime))}
   },
-  describe(){return {soles,footprints,depth,blockers:blockers.info(),guard:lens.info(),zones:grove.info(),people:actors.info(),open:env.flight.open,warm:env.flight.warm,traffic:env.flight.guests,lamp:glow.position.toArray(),ferry:ferry.position.toArray(),gates:gates.map(g=>g.position.y),phase,day:env.flight.day,lights:env.flight.electric,wet,angle,water:water.state()}},
-  extraBytes:()=>water.memory()+occlusion.bytes(),dispose(){occlusion.dispose();water.dispose();env.dispose();actors.dispose()}
+  describe(){return {soles,litter:ctx.textures.occlusion.userData.litter,footprints,wind:finishes.wind,depth:depth?.report,fixed:shadows?.info,blockers:blockers.info(),guard:lens.info(),zones:grove.info(),people:actors.info(),infusion:infusion.info(),open:env.flight.open,warm:env.flight.warm,traffic:env.flight.guests,lamp:glow.position.toArray(),ferry:ferry.position.toArray(),gates:gates.map(g=>g.position.y),phase,day:env.flight.day,lights:env.flight.electric,wet,angle,water:water.state()}},
+  extraBytes:()=>water.memory()+occlusion.bytes()+(shadows?.bytes()||0),dispose(){depth?.dispose();shadows?.dispose();occlusion.dispose();water.dispose();env.dispose();actors.dispose()}
  }
 }

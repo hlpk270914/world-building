@@ -9,12 +9,12 @@ import {impacts,recentHits,blade} from '../view/stroke.mjs'
 import {distanceMix} from '../view/foley.mjs'
 import {screen,productionAudit,verifyRuntime} from './audit.mjs'
 import {getProject} from './project.mjs'
-import {makeIO,alternative,validate,same,signature} from './gltf.mjs'
+import {makeIO,alternative,validate,same,signature,checkActorFrame,checkActorSurface,checkSleeves} from './gltf.mjs'
 import {checkTicket,protectResults,checkFreeze} from './clean.mjs'
 import {GLTFLoader} from 'three/examples/jsm/loaders/GLTFLoader.js'
 import {MeshoptDecoder} from 'meshoptimizer'
 import {randomBytes} from 'node:crypto'
-import {bytes13,text13,lanes,lightingLanes} from '../view/lanes.mjs'
+import {pageBytes,pageText,lanes,lightingLanes} from '../view/lanes.mjs'
 import path from 'node:path'
 
 function safeguards(j,dir){
@@ -157,6 +157,96 @@ export async function mockArchive(j,rootDir,config){
  assert(sha(f)===sha(bin)&&sha(f)===sha(join(folder,item.path)))
  return {kind:'isolated local Git + LFS',verifiedBytes:item.bytes,commits,negative,secondWriter:true,idempotent:true}
 }
+async function surfaceFaults(j){
+ const src=join(stepDir(j,'skin'),'world.glb'),digest=sha(src)
+ const root=(await makeIO().read(src)).getRoot(),reference=checkActorSurface(root)
+ const target=root.listNodes().find(n=>n.getSkin()&&n.getName()==='Shoes')||
+   root.listNodes().find(n=>n.getSkin()&&n.getMesh()?.listPrimitives().some(p=>p.getAttribute('TANGENT')))
+ const p=target.getMesh().listPrimitives().find(p=>p.getAttribute('TANGENT'))
+ const uv=p.getAttribute('TEXCOORD_0'),norm=p.getAttribute('NORMAL'),t=p.getAttribute('TANGENT')
+ const [a,b]=p.getIndices().getArray(),blocked=[]
+ function probe(label,key,change,expect){
+   const accessor=p.getAttribute(key)
+   const array=accessor.getArray(),snapshot=array.slice()
+   try{
+     change()
+     assert.throws(()=>checkActorSurface(root),expect)
+     blocked.push(label)
+   }finally{
+     array.set(snapshot)
+     p.setAttribute(key,accessor)
+   }
+ }
+ probe('collapsed UV edge','TEXCOORD_0',()=>uv.setElement(b,uv.getElement(a,[])),/collapsed actor UV/)
+ probe('missing tangent','TANGENT',()=>p.setAttribute('TANGENT',null),/missing actor tangent frame/)
+ probe('parallel tangent','TANGENT',()=>t.setElement(a,[...norm.getElement(a,[]),1]),/invalid actor tangent frame/)
+ probe('zero handedness','TANGENT',()=>t.setElement(b,[...t.getElement(b,[]).slice(0,3),0]),/invalid actor tangent frame/)
+ if(reference.sleeves){
+    const shell=root.listNodes().find(n=>n.getName()==='Tailored jacket').getMesh()
+    const extra=shell.getExtras(),chart=shell.listPrimitives()[0].getAttribute('TEXCOORD_0')
+    const data=chart.getArray(),saved=data.slice()
+    try{
+       const names=extra.targetNames.slice()
+       ;[names[4],names[5]]=[names[5],names[4]]
+       shell.setExtras({...extra,targetNames:names})
+       assert.throws(()=>checkSleeves(root),/wrong sleeve controls/)
+       blocked.push('swapped shoulder controls')
+    }finally{shell.setExtras(extra)}
+    try{
+       for(let i=0;i<data.length;i+=2)if(data[i]>=1.4&&data[i]<2.08)data[i]+=.81
+       assert.throws(()=>checkSleeves(root),/missing sleeve panel|mirrored sleeve chart/)
+       blocked.push('displaced sleeve island')
+    }finally{data.set(saved)}
+ }
+ const face=root.listNodes().find(n=>n.getName()==='Face and hands')
+ if(face?.getExtras().refineProfile){
+    const teeth=root.listNodes().find(n=>n.getName()==='Dental arches')
+    const skin=teeth.getSkin(),p=teeth.getMesh().listPrimitives()[0]
+    try{
+      teeth.setSkin(null)
+      assert.throws(()=>checkActorSurface(root),/missing skinned dental arch/)
+      blocked.push('detached dental arch')
+    }finally{teeth.setSkin(skin)}
+    for(const key of ['COLOR_0','WEIGHTS_0']){
+       const saved=p.getAttribute(key)
+       try{
+         p.setAttribute(key,null)
+         assert.throws(()=>checkActorSurface(root),/incomplete dental arch attribute/)
+         blocked.push('missing dental '+key)
+       }finally{p.setAttribute(key,saved)}
+    }
+ }
+ assert.deepEqual(checkActorSurface(root),reference)
+ assert.equal(digest,sha(src),'actor source changed')
+ return {reference,blocked,digest}
+}
+async function frameFaults(j){
+ const src=join(stepDir(j,'skin'),'world.glb'),digest=sha(src)
+ const doc=await makeIO().read(src),root=doc.getRoot(),reference=checkActorFrame(root)
+ const skins=root.listNodes().filter(n=>n.getSkin()&&n.getMesh())
+ const sk=skins.find(n=>n.getParentNode())??skins[0],frame=sk.getParentNode()??sk
+ const ch=root.listAnimations().flatMap(a=>a.listChannels()).find(c=>c.getTargetPath()==='translation')
+ assert(ch,'actor has no translation')
+ const bone=ch.getTargetNode()
+ const expect=/actor mesh frame must be static identity/
+ const blocked=[]
+ for(const n of new Set([frame,sk])){
+   const t=[...n.getTranslation()]
+   try{
+     n.setTranslation([.01,0,0])
+     assert.throws(()=>checkActorFrame(root),expect)
+     blocked.push([n.getName(),'offset 0.01 m'])
+   }finally{n.setTranslation(t)}
+   try{
+     ch.setTargetNode(n)
+     assert.throws(()=>checkActorFrame(root),expect)
+     blocked.push([n.getName(),'animated translation'])
+   }finally{ch.setTargetNode(bone)}
+ }
+ assert.deepEqual(checkActorFrame(root),reference)
+ assert.equal(digest,sha(src),'actor source changed')
+ return {reference,blocked,digest}
+}
 async function faultyExport(j,dir,config){
  const failures=[],io=makeIO()
  const original=join(stepDir(j,'geometry'),'world.glb'),fallback=sha(original)
@@ -215,17 +305,29 @@ async function faultyExport(j,dir,config){
  return failures
 }
 function checkCreases(actor,clip){
- const counts={}
+ const counts={},seams={}
+ const trims={'Folded placket':['Hip l'],'Rolled piping':['Hip l'],'Placket stitches':['Hip l'],
+   'Interlocked cord':['Hip l','Hip r'],'Silk wrapped toggles':['Hip l','Hip r']}
  for(const channel of actor.listAnimations().flatMap(x=>x.listChannels())){
    const node=channel.getTargetNode()
-   if(channel.getTargetPath()!=='weights'||!['legl','legr','Tailored jacket','Raised collar','Collar braid'].includes(node.getName()))continue
+   const name=node.getName(),trim=Object.hasOwn(trims,name)
+   if(channel.getTargetPath()!=='weights'||(!trim&&!['legl','legr','Tailored jacket','Raised collar','Collar braid'].includes(name)))continue
    const tracks=node.getMesh().getExtras().targetNames
+   if(trim){
+     assert.deepEqual(tracks,trims[name])
+     assert(!seams[name])
+     seams[name]={}
+   }
    const s=channel.getSampler(),times=s.getInput().getArray(),data=s.getOutput().getArray()
    assert.equal(s.getInterpolation(),'LINEAR')
    assert.equal(data.length,times.length*tracks.length)
    for(const [k,track] of tracks.entries()){
      const pose=clip.cloth[track]
-     assert(pose&&!counts[track]&&pose.vertices>=250&&pose.liftMM>1&&pose.liftMM<20)
+     const lap=track==='Hip l'||track==='Hip r'
+     assert(pose&&(trim||!counts[track])&&pose.vertices>=250)
+     if(lap)assert((trim||name==='Tailored jacket')&&pose.liftMM>100&&pose.liftMM<220)
+     else if(track.startsWith('Seat '))assert(name==='leg'+track.at(-1)&&pose.liftMM>15&&pose.liftMM<60)
+     else assert(pose.liftMM>1&&pose.liftMM<20)
      assert.equal(pose.values.length,times.length)
      let error=0,peakVelocity=0
      for(let f=0;f<times.length;f++){
@@ -235,11 +337,13 @@ function checkCreases(actor,clip){
         if(f)peakVelocity=Math.max(peakVelocity,Math.abs(data[i]-data[i-tracks.length]))
      }
      assert(error<.000025&&peakVelocity<.5&&Math.abs(data[k]-data[data.length-tracks.length+k])<.00001,track+' envelope '+error+' '+peakVelocity)
+     if(trim){seams[name][track]={samples:times.length,maxWeightError:error};continue}
      counts[track]={vertices:pose.vertices,shiftMM:pose.liftMM,samples:times.length,min:pose.min,max:pose.max,maxWeightError:error,peakPerFrame:peakVelocity}
    }
  }
- assert.deepEqual(Object.keys(counts).sort(),['Collar indigo','Collar linen','Elbow l','Elbow r','Knee l','Knee r'])
- return counts
+ assert.deepEqual(Object.keys(counts).sort(),['Collar indigo','Collar linen','Elbow l','Elbow r','Hip l','Hip r','Knee l','Knee r','Seat l','Seat r','Shoulder l','Shoulder r'])
+ assert.deepEqual(Object.keys(seams).sort(),Object.keys(trims).sort())
+ return {shapes:counts,attached:seams}
 }
 async function checkSchedule(j,d,c){
  const story=obj(join(kit,'templates/sequence.json'))
@@ -277,9 +381,14 @@ async function checkSchedule(j,d,c){
  assert(heard[0].occlusion===1&&heard[2].occlusion<1&&heard[3].volume>heard[2].volume)
  const clip=obj(join(stepDir(j,'performer'),'motion.json'))
  const {tea,sit,rise}=obj(join(j.project,'choreography.json')),f=clip.fps
- const cloth=checkCreases((await makeIO().read(join(stepDir(j,'skin'),'world.glb'))).getRoot(),clip)
+ const asset=join(stepDir(j,'skin'),'world.glb')
+ const cloth=checkCreases((await makeIO().read(asset)).getRoot(),clip)
+ const {measureGarment,requireGarment}=await import('./garment.mjs')
+ const garment=await measureGarment(asset,clip,clip.fps*2,{file:join(stepDir(j,'geometry'),'world.glb'),floor:c.geometry.floor,sit,rise})
+ json(join(d,'garment.json'),garment)
+ requireGarment(garment)
  await blender(d,'fitting',{lap:{sit,rise,cup:[tea.reach[0],tea.release[1]]},performer:stepDir(j,'performer'),interval:[Math.floor(tea.reach[0]*f),Math.ceil(tea.release[1]*f)+1],held:[Math.ceil(tea.raise[0]*f),Math.floor(tea.land[1]*f)+1]})
- return {clock:route,shots:timeline.map(x=>[x.id,x.to-x.from]),hits:points.length,sound:heard,cloth,fitting:obj(join(d,'fitting.json'))}
+ return {clock:route,shots:timeline.map(x=>[x.id,x.to-x.from]),hits:points.length,sound:heard,cloth,garment,fitting:obj(join(d,'fitting.json'))}
 }
 function checkIrradiance(j,c){
  const d=stepDir(j,'indirect'),m=obj(join(d,'transfer.json'))
@@ -309,9 +418,24 @@ function checkIrradiance(j,c){
  return {shape:m.shape,rays:m.rays,times:m.states.map(s=>s[0]),calibration:m.calibration,probes:w*h*z,peakMean:high,upper,empty,maximumRatio,components:a.length/4,bytes:field.length,shuffled:b.length,sha256:sha(join(d,'field.bin'))}
 }
 function payloadTests(){
-  for(let n=0;n<=1025;n++){const v=randomBytes(n);const s=text13(v);assert.equal(JSON.stringify(s),'"'+s+'"');assert(!/[<"\\]/.test(s));assert.equal(s.length,Math.ceil(n*8/13)*2+2);assert(v.equals(bytes13(s)))}
-  const malformed=['~~~','!B','!A!','!N!!','!F!<','!F\\!','!F"!','!F年!','!F!年','!F~~','!F!~','!F#!!!','!F!%']
-  for(const v of malformed)assert.throws(()=>bytes13(v))
+  for(let n=0;n<=1025;n++){
+    const v=randomBytes(n),s=pageText(v)
+    assert.equal(JSON.stringify(s),'"'+s+'"')
+    assert(!/[<"\\\u0000-\u001f\u061c]/.test(s))
+    assert.equal(Buffer.byteLength(s),Math.ceil(n/5)*6+6)
+    assert(v.equals(pageBytes(JSON.parse(Buffer.from(JSON.stringify(s)).toString()))))
+  }
+  const empty=pageText(Buffer.alloc(0)),one=pageText(Buffer.alloc(1)),word=pageText(Buffer.alloc(5))
+  const malformed=['~~~','%','!!!!!!','!F年!',empty+' ',word.slice(0,-1),word+'!',
+     ...['<','\\','"','年','\u061c','\u00ad','\u07ff','\n'].flatMap(x=>[word.slice(0,6)+x+word.slice(7),word.slice(0,-1)+x]),
+     word.slice(0,6)+'\u07f2'.repeat(3),one.slice(0,-1)+'!']
+  for(const v of malformed)assert.throws(()=>pageBytes(v))
+  const limit=Buffer.alloc(5,255)
+  assert(limit.equals(pageBytes(pageText(limit))))
+  // Exhaust all codes at both an even and an odd string offset.
+  const table=Buffer.alloc(10322*5)
+  for(let n=0;n<10322;n++)table.writeUIntLE(n*(1+10322)+10321,5*n,5)
+  assert(table.equals(pageBytes(pageText(table))))
   // Synthetic transport fixture only. Include interleaved vertices, a
   // straddling 4 MiB boundary, padding, two index runs and an opaque payload.
   const views=[],spans=[]
@@ -322,8 +446,8 @@ function payloadTests(){
     if(!target)spans.push([length,byteLength])
     length+=byteLength+8
   }
-  function payload(table){
-    const spec=JSON.stringify({asset:{version:'2.0'},bufferViews:table,buffers:[{byteLength:length}]})
+  function payload(table,layout={}){
+    const spec=JSON.stringify({asset:{version:'2.0'},bufferViews:table,buffers:[{byteLength:length}],...layout})
     const head=Buffer.from(spec.padEnd(Math.ceil(spec.length/4)*4))
     const bin=28+head.length
     const b=Buffer.alloc(bin+length)
@@ -338,6 +462,17 @@ function payloadTests(){
   assert(b.equals(lanes(mixed,true)))
   assert.throws(()=>lanes(payload([...views,views[0]]).b),/overlapping/)
   assert.throws(()=>lanes(payload([...views,{...views[0],byteOffset:length}]).b),/invalid/)
+  // A mock stream with an image, sparse index and value blocks and an
+  // animation accessor. The two inactive views must remain untouched.
+  const dataViews=views.map((v,i)=>[0,1,2,3,4].includes(i)?{buffer:0,byteOffset:v.byteOffset,byteLength:v.byteLength}:v)
+  const info={accessors:[{bufferView:0,componentType:5126,sparse:{indices:{bufferView:1,componentType:5123},values:{bufferView:2}}},
+    {bufferView:3,componentType:5126},{bufferView:4,componentType:5126},{bufferView:4,componentType:5123}],images:[{bufferView:3}]}
+  const item=payload(dataViews,info),laned=lanes(Buffer.from(item.b))
+  for(const i of [0,1,2,3,4]){
+    const v=dataViews[i],a=item.bin+v.byteOffset,b=a+v.byteLength
+    assert(item.b.subarray(a,b).equals(laned.subarray(a,b))===(i>=3))
+  }
+  assert(item.b.equals(lanes(laned,true)))
   const volume=randomBytes(16*71*5)
   for(let i=71;i<71*5;i++)volume.copy(volume,i*16+12,(i%71)*16+12,(i%71)*16+16)
   const tiled=lightingLanes(volume,5)
@@ -346,7 +481,97 @@ function payloadTests(){
   assert.throws(()=>lightingLanes(volume,0),/invalid light frame count/)
   volume[16*72+13]^=1
   assert.throws(()=>lightingLanes(volume,5),/sky visibility/)
-  return {binaryLengths:1026,rejected:malformed.length,interleavedViews:views.length,layoutErrorsBlocked:2,bytes:b.length,illuminationFaults:3}
+  return {binaryLengths:1026,rejected:malformed.length,interleavedViews:views.length,layoutErrorsBlocked:2,sparseSpans:5,bytes:b.length,illuminationFaults:3}
+}
+// Compare the committed page payload with the locked source, in the same
+// browser process. Read back only integer pixel differences and ink counts.
+async function fontRegression(j,d,index,c){
+ const {runtime}=await import('./job.mjs')
+ const {launch}=await import('./browser.mjs')
+ const {typeface}=await import('./audit.mjs')
+ const {lettering}=await import('./lettering.mjs')
+ const bytes=fs.readFileSync(join(runtime,typeface().file))
+ const installed=j.data.steps['web-world'].report.font
+ const html=read(index),mark='"font":"%',start=html.indexOf(mark)+mark.length-1
+ assert(start>=mark.length-1&&start<html.indexOf('</script>',start),'missing in-page font')
+ const embedded=Buffer.from(pageBytes(html.slice(start,html.indexOf('"',start))))
+ assert.equal(hash(embedded),installed.sha256||installed.sourceID)
+ assert.equal(embedded.length,installed.bytes)
+ const damaged=Buffer.from(bytes);damaged[192]^=1
+ assert.throws(()=>lettering(damaged,'x'),/pinned/)
+ assert(lettering(bytes,'test',{full:true}).bytes.equals(bytes))
+ const story=read(join(j.project,'story.json'))
+ const selectors=[c.style+'.ts','play.ts','player.html']
+ const corpus=selectors.map(f=>read(join(kit,'view',f))).join('\n')+JSON.stringify(c)+story
+ const chars=[...new Set(corpus)].filter(s=>s.codePointAt(0)>31&&!/\s/.test(s)).slice(0,4096).join('')
+ const sample=[...new Set([c.title,c.subtitle,...(c.interaction||[])].join(''))].slice(0,32).join('')
+ return launch(mkdir(join(d,'lettering')),async browser=>{
+   const page=await browser.newPage({serviceWorkers:'block',offline:true})
+   const failures=[]
+   page.on('console',e=>{if(['warning','error'].includes(e.type()))failures.push(e.text().slice(0,149))})
+   page.on('pageerror',e=>failures.push(String(e).slice(0,149)))
+   const samples=await page.evaluate(async({a,b,chars,headline})=>{
+     const load=async(name,bin)=>{
+       const font=new FontFace(name,Uint8Array.from(atob(bin),c=>c.charCodeAt(0)).buffer)
+       document.fonts.add(await font.load())
+     }
+     await load('SourceTest',a)
+     await load('MappedTest',b)
+     await document.fonts.ready
+     const canvas=document.createElement('canvas'),c=canvas.getContext('2d',{willReadFrequently:true})
+     document.documentElement.lang='zh-CN'
+     let sample=[]
+     for(const [s,sz,style] of [[chars,18,'normal'],[chars,43,'bold'],[chars,101,'normal'],[headline,218,'bold']]){
+       const glyphs=[...s],n=12,p=Math.round(sz*1.47),w=n*p,h=p*5
+       canvas.width=w;canvas.height=h
+       const draw=(key,cp)=>{
+          c.clearRect(0,0,w,h)
+          c.fillStyle='#453024';c.textAlign='center';c.textBaseline='middle'
+          c.font=style+' '+sz+'px '+key
+          cp.forEach((u,i)=>c.fillText(u,(i%n+.5)*p,(Math.floor(i/n)+.5)*p))
+          return c.getImageData(0,0,w,h).data
+       }
+       let mismatched=0,diff=0,ink=0,which=new Set()
+       for(let i=0;i<glyphs.length;i+=n*5){
+         const part=glyphs.slice(i,i+n*5),a=draw('SourceTest',part),b=draw('MappedTest',part)
+         for(let v=3;v<a.length;v+=4){
+            if(a[v])ink++
+            if(a[v]!==b[v]){
+               mismatched++;diff=Math.max(diff,Math.abs(a[v]-b[v]))
+               which.add(part[Math.floor(v/4%w/p)+Math.floor(v/4/w/p)*n])
+            }
+         }
+       }
+       sample.push({glyphs:glyphs.length,sz,style,mismatched,diff,ink,which:[...which].join('')})
+     }
+     return sample
+   },{a:bytes.toString('base64'),b:embedded.toString('base64'),chars,headline:sample})
+   assert.deepEqual(failures,[],'font load diagnostics')
+   assert(samples.every((v,i)=>!v.mismatched&&(!v.glyphs||v.ink>0||i===3)),'changed typography '+JSON.stringify(samples))
+   return {embedded:installed,samples,alteredSourceRefused:true,fullFontIdentity:true}
+ })
+}
+async function imageRegressions(c){
+ const {wallSpec,wallDelta}=await import('./review.mjs')
+ const {verifyConfig}=await import('./project.mjs')
+ const bad=['','1,2,3','1,2,3,1,1','1,2,3,1,2,3,4','2.1,-.1,0,.46','a,0,0,1','1,2,3,','0,1,2,35.1','3,2,1,Infinity']
+ for(const v of bad)assert.throws(()=>wallSpec(v))
+ assert.deepEqual(wallSpec('1,2,-3,.47,35'),{centre:[1,2,-3],ranges:[.47,35]})
+ assert.equal(wallSpec(undefined),undefined)
+ const a=Buffer.from([9,9,9,255,0,0,0,255,3,9,12,255,200,25,31,255])
+ const b=Buffer.from([9,10,9,0,2,5,2,255,9,9,12,255,184,25,31,255])
+ const peak=Buffer.alloc(12);peak[1]=4
+ const summary=wallDelta(a,b,peak)
+ assert.deepEqual(summary,{sum:32,sq:326,max:16,ge2:3,gt5:2,gt15:1})
+ assert.deepEqual([...peak],[0,4,0,2,5,2,6,0,0,16,0,0])
+ assert.throws(()=>wallDelta(a,b.slice(0,8),peak))
+ assert.throws(()=>wallDelta(a,b,Buffer.alloc(8)))
+ const probe={id:'post',camera:c.cameras.hero,time:1,hour:16,roi:[0,0,1920,1080],min:0,max:1}
+ const copy=windPairs=>verifyConfig({...c,reviewDefaults:{windPairs}})
+ copy([probe])
+ const invalid=[[probe,probe],...[{id:'../bad'},{max:-1},{min:.2,max:.1},{roi:[-1,1,3,2]},{roi:[1,0,1920,20]},{hour:24},{time:-1},{camera:null}].map(delta=>[{...probe,...delta}])]
+ for(const f of invalid)assert.throws(()=>copy(f))
+ return {valid:2,wallRefusals:bad.length,bufferRefusals:2,windRefusals:invalid.length,summary}
 }
 export async function check(j,opts={}){
  const c=getProject(j),index=await build(j)
@@ -358,6 +583,11 @@ export async function check(j,opts={}){
      runtime:await contactCheck(join(stepDir(j,'geometry'),'world.glb'))
    }
    assert.deepEqual(report.joints.raw.contacts,report.joints.runtime.contacts)
+   assert.deepEqual(report.joints.raw.brackets,report.joints.runtime.brackets)
+   assert.deepEqual(report.joints.raw.drainage,report.joints.runtime.drainage)
+   assert.deepEqual(report.joints.raw.litter,report.joints.runtime.litter)
+   assert.deepEqual(report.joints.raw.columns,report.joints.runtime.columns)
+   assert.deepEqual(report.joints.raw.books,report.joints.runtime.books)
    assert.deepEqual(report.joints.raw.patterns,report.joints.runtime.patterns)
    await blender(d,'hangers',{source:join(stepDir(j,'scene'),'scene.blend')})
    report.hangers=obj(join(d,'hangers.json'))
@@ -385,10 +615,16 @@ export async function check(j,opts={}){
  if(opts.sequence)report.rehearsal=await (await import('./sequence.mjs')).rehearsal(j,c)
  if(opts.faults){
    report.transport=payloadTests()
+   report.imaging=await imageRegressions(c)
+   report.typography=await fontRegression(j,d,index,c)
    if(c.style==='relay'){
      report.deny=safeguards(j,d)
      report.archive=await mockArchive(j,mkdir(join(d,'local-remote')),c)
    }
+   if(c.cast){
+      report.actorFrame=await frameFaults(j)
+      report.actorSurface=await surfaceFaults(j)
+    }
    report.export=await faultyExport(j,d,c)
  }
  assert.equal(sha(index),report.web)

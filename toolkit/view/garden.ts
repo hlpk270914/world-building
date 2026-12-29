@@ -5,8 +5,9 @@ const V=(x:number,y:number,z:number)=>new T.Vector3(x,y,z),tau=Math.PI*2
 type Point=T.Vector3
 export class Stream{
  p:number[]=[];c:number[]=[];f:number[]=[];uv:number[]=[]
+ bend:number[]=[];weight=0
  add(v:Point,c:T.Color,tone:number,u=0,w=0){
-  this.p.push(v.x,v.y,v.z);this.c.push(c.r*tone,c.g*tone,c.b*tone);this.uv.push(u,w)
+  this.bend.push(Math.round(this.weight*255));this.p.push(v.x,v.y,v.z);this.c.push(c.r*tone,c.g*tone,c.b*tone);this.uv.push(u,w)
  }
  quad(a:number,b:number,c:number,d:number){this.f.push(a,b,d,b,c,d)}
  segment(a:Point,b:Point,start:number,end:number,c:T.Color,n=7){
@@ -16,6 +17,59 @@ export class Stream{
      const arg=tau*i/n,u=s.clone().multiplyScalar(Math.cos(arg)).addScaledVector(g,Math.sin(arg)),t=.68+.18*Math.cos(5*arg)+.12*Math.sin(2*arg)
      this.add(a.clone().addScaledVector(u,start),c,t,i/n,0);this.add(b.clone().addScaledVector(u,end),c,t+.06,i/n,1)
      if(i){const j=offset+i*2;this.quad(j-2,j,j+1,j-1)}
+   }
+ }
+ // Transport one frame down a shoot. Neighbouring pieces share the
+ // junction ring, including its normal, wind weight and end position.
+ shoot(points:Point[],color:T.Color,anchor:boolean){
+    const n=anchor?5:3,last=points.length-1
+    let side=V(.874,.107,.471).normalize()
+    for(let i=0;i<=last;i++){
+       const t=i/last,center=points[i],r=anchor?.0152-.013*t:.0007+.00311*(1.-t**1.37)
+       const f=points[Math.min(last,i+1)].clone().sub(points[Math.max(0,i-1)]).normalize()
+       if(Math.abs(side.dot(f))>.99)side=Math.abs(f.y)>.92?V(1,0,0):V(0,1,0)
+       side.addScaledVector(f,-side.dot(f)).normalize()
+       const up=f.clone().cross(side),p=this.p.length/3
+       this.weight=anchor?0:t*t
+       for(let j=0;j<n;j++){
+          const a=tau*j/n
+          const tone=.72+.126*Math.cos(2*a+t)+.147*t
+          this.add(center.clone().addScaledVector(side,Math.cos(a)*r).addScaledVector(up,Math.sin(a)*r),color,tone,j/n,t)
+          const b=p+j,c=p+(j+1)%n
+          if(i)this.quad(b-n,c-n,c,b)
+       }
+       if(i===last||!i)for(let k=1;k<n-1;k++)this.f.push(p,p+k+(i?0:1),p+k+(i?1:0))
+    }
+    this.weight=0
+ }
+ lance(start:Point,tip:Point,width:number,vein:Point,color:T.Color){
+   const v=tip.clone().sub(start)
+   const spin=Math.sin(start.x*72.1+start.y*49.94+tip.z*64.5+width*310)
+   const bend=Math.cos(start.z*72.31+start.x*89.47)
+   const axis=v.clone().normalize()
+   const b=axis.clone().cross(vein).normalize(),up=b.clone().cross(axis)
+   const turn=.384*spin+.236*bend,angle=.686*bend
+   const xs=[0,.059,.129,.214,.332,.479,.619,.749,.846,.939,1]
+   // A short petiole opens into an asymmetric lance. Three vertices
+   // across each section preserve a raised midrib and transverse curl.
+   for(const [j,t]of xs.entries()){
+      const u=Math.max(0,(t-.059)/.941),waist=Math.sin(Math.PI*u)
+      const w=width*(.056+.812*waist**.736*(1.242-.611*u))*(1-.382*u*u)
+      const a=turn+angle*t,arch=Math.sin(Math.PI*t)
+      const s=b.clone().multiplyScalar(Math.cos(a)).addScaledVector(up,Math.sin(a))
+      const h=b.clone().multiplyScalar(-Math.sin(a)).addScaledVector(up,Math.cos(a))
+      const p=start.clone().addScaledVector(v,t).addScaledVector(up,arch*v.length()*(.092+.053*spin))
+        .addScaledVector(b,arch*width*(.318*bend+.457*spin*t))
+      p.y+=arch*v.length()*(.078+.041*bend)
+      const i=this.p.length/3,tone=.633+.486*t+.161*waist
+      if(j===xs.length-1){this.add(tip,color,1.186,.5,1);this.f.push(i-3,i-2,i,i-2,i-1,i);continue}
+      for(const k of [-1,0,1]){
+         const offset=k*w*(1+.078*k*spin+.052*Math.sin(19.*t+spin*k))
+         const relief=j<2?(k?-.435:j?.429:0):k?-.106:.058
+         const pigment=j===0?.729:tone*(k?.937+.043*k*spin:1.078)
+         this.add(p.clone().addScaledVector(s,offset).addScaledVector(h,w*relief),color,pigment,.5+.5*k,t)
+      }
+      if(j)for(const k of [i,i+1])this.quad(k-3,k-2,k+1,k)
    }
  }
  leaf(start:Point,tip:Point,width:number,vein:Point,color:T.Color,detail:boolean){
@@ -56,6 +110,7 @@ export class Stream{
  }
  finish(name:string,bark=false){
    const geometry=new T.BufferGeometry()
+   if(this.bend.some(v=>v>0))geometry.setAttribute('_twig',new T.Uint8BufferAttribute(this.bend,1,true))
    geometry.setAttribute('position',new T.Float32BufferAttribute(this.p,3))
    geometry.setAttribute('color',new T.Float32BufferAttribute(this.c,3))
    geometry.setAttribute('uv',new T.Float32BufferAttribute(this.uv,2));geometry.setIndex(this.f)
@@ -71,7 +126,7 @@ export function garden(ctx:Context,trees:number[][],quay=false){
  const {scene}=ctx,random=seed(ctx.config.seed+773)
  const rnd=(a:number,b:number)=>a+random()*(b-a)
  let trunk=new Stream()
- let foliage=new Stream()
+ let foliage=new Stream(),tender=new Stream()
  const palette=['#617034','#829847','#758535','#4e632d','#405927','#50652b','#949537','#8d914a','#48582c','#2b472a'].map(s=>new T.Color(s))
  const wood=new T.Color('#615343'),bark2=new T.Color('#433425')
  function grove([x,y,z,h,type=0,full=1,east]:number[]){
@@ -188,18 +243,19 @@ export function garden(ctx:Context,trees:number[][],quay=false){
           }
           return p
        }
+       if(willow)end.y-=.116+.071*Math.cos(5*ang)
+       const arc=willow?Array.from({length:9},(_,m)=>willowArc(m/8)):[]
+       const seat=(t:number)=>{
+          if(!willow)return willowArc(t)
+          const k=Math.min(7,Math.floor(t*8))
+          return arc[k].clone().lerp(arc[k+1],8*t-k)
+       }
        if(willow){
-         end.y-=.116+.071*Math.cos(5*ang)
-         let root=start
-         for(let m=1;m<=5;m++){
-           const p=willowArc(m*.2)
-           trunk.segment(root,p,.0178-.0026*m,.0152-.0026*m,wood,4)
-           root=p
-         }
+         trunk.shoot(arc,wood,true)
          const crown=V(-Math.sin(ang),.038,Math.cos(ang))
          for(let m=0;m<16;m++){
             const t=(m+.63)/16.,spin=m*2.39996+ang+2.6*i
-            const p=willowArc(t)
+            const p=seat(t)
             const q=p.clone().add(V(.137*Math.cos(spin),(.147-.31*t)+.079*Math.sin(j+m*3.16),.109*Math.sin(spin)))
             const tone=(m*7+j*3+i*13)%palette.length
             foliage.leaf(p,q,.0181+.00394*Math.sin(33*spin),crown,palette[tone],!!full)
@@ -208,22 +264,32 @@ export function garden(ctx:Context,trees:number[][],quay=false){
        if(type===1){
           for(let k=0;k<(full?5:3);k++){
             const curl=rnd(.044,.136),len=h*rnd(.162,.439),n=full?18:11
-            let p=willowArc(.143+.853*k/(full?4:2))
-            const root=p.clone()
+            let p=seat(.143+.853*k/(full?4:2))
+            const root=p.clone(),chain=[p]
             for(let l=1;l<=n;l++){
               const t=l/n
               const hook=t/(.103+t)
               const q=root.clone().add(V(curl*(Math.sin(t*3.71+ang*2)-Math.sin(ang*2))+k*.033*t+.166*Math.cos(ang)*hook,-len*t+.096*Math.sin(4.791*t),.26*t*Math.cos(ang+.45*k)+.131*Math.sin(ang)*hook))
               shoot(q)
-              trunk.segment(p,q,.0035,.002,wood,3)
+              if(willow)chain.push(q)
+              else trunk.segment(p,q,.0035,.002,wood,3)
               const rot=phi+l*2.39996+k
               const displacement=.071+.038*Math.cos(rot*4.63)
               const tip=q.clone().add(V(displacement*Math.sin(rot),-rnd(.106,.227),displacement*Math.cos(rot)))
               const width=rnd(.013,.023),colour=palette[Math.floor(random()*palette.length)]
               const tinge=.883+.149*Math.sin(ang*3.118+k*4.134)+.18*t
-              foliage.leaf(q,tip,width,u,colour.clone().multiplyScalar(tinge),!!full)
+              const pigment=colour.clone().multiplyScalar(tinge)
+              if(willow&&full&&Math.min(q.y,tip.y)<3.96){
+                 tender.weight=t*t
+                 tender.lance(q,tip,width,u,pigment)
+              }else{
+                 foliage.weight=willow?t*t:0
+                 foliage.leaf(q,tip,width,u,pigment,!!full)
+                 foliage.weight=0
+              }
               p=q
             }
+            if(willow)trunk.shoot(chain,wood,false)
           }
        }else{
           for(let k=0;k<(full?9:6);k++){
@@ -252,21 +318,27 @@ export function garden(ctx:Context,trees:number[][],quay=false){
       // Separate world bounds keep whole trees available for shadows and reflections.
       leaves.push(trunk.finish('Bark',true));trunk=new Stream()
     }
+   const n=foliage.p.length/3,first=foliage.f.length
+   for(const key of ['p','c','uv','bend'] as const)for(const v of tender[key])foliage[key].push(v)
+   for(const k of tender.f)foliage.f.push(k+n)
+   tender=new Stream()
    const mesh=foliage.finish(name)
    leaves.push(mesh)
     if(ctx.lod&&(tree[5]!==0||quay&&tree[4]===0)){
      // Fold only the raised midrib. Every leaf keeps its eight outline
      // vertices, colour, UV, angular spread and full-detail edge normals.
      const detail=mesh.geometry,coarse=new T.BufferGeometry()
-     const n=detail.getAttribute('position').count
+     // Keep the lower willow shoots unchanged on both sides of the switch.
      if(n%9)throw Error('inconsistent leaf family')
      for(const [key,a] of Object.entries(detail.attributes)){
-       const flat=new Float32Array(n*8/9*a.itemSize)
+       const flat=a.array.slice(0,(a.count-n/9)*a.itemSize)
        for(let i=0;i<n/9;i++)flat.set(a.array.subarray(9*i*a.itemSize,(9*i+8)*a.itemSize),8*i*a.itemSize)
-       coarse.setAttribute(key,new T.BufferAttribute(flat,a.itemSize))
+       flat.set(a.array.subarray(n*a.itemSize),8*n/9*a.itemSize)
+       coarse.setAttribute(key,new T.BufferAttribute(flat,a.itemSize,a.normalized))
      }
      const ids=[]
      for(let i=0;i<n*8/9;i+=8)ids.push(i,i+1,i+7, i+1,i+2,i+7, i+2,i+6,i+7, i+2,i+3,i+6, i+3,i+5,i+6, i+3,i+4,i+5)
+     for(let i=first;i<foliage.f.length;i++)ids.push(foliage.f[i]-n/9)
      coarse.setIndex(ids);coarse.computeBoundingSphere()
      zones.push({mesh,detail,coarse,bend:.34*(tree[4]===1?.022:.092),sphere:detail.boundingSphere!.clone()})
    }
@@ -313,14 +385,14 @@ export function garden(ctx:Context,trees:number[][],quay=false){
         // Parallel transport of the lateral axis keeps the tip from inverting.
         const rib=weeds.p.length/3
         weeds.add(start,color,.219,.5,0)
-        const slices=8
+        const slices=18
         for(let h=1;h<slices;h++){
            const t=h/slices,p=center(t)
            const tangent=center(t+.001).sub(center(t-.001)).normalize()
            axis.addScaledVector(tangent,-axis.dot(tangent)).normalize()
            const r=axis.clone().applyAxisAngle(tangent,curl*t+.145*Math.sin(4.311*t+phase))
            const n=r.clone().cross(tangent).normalize()
-           const side=width*Math.pow(Math.sin(t*Math.PI),.637)*(1.334-.899*t)
+           const side=width*Math.pow(Math.sin(t*Math.PI),.738)*(1.401-.966*t)
            const tone=.358+.765*(1-Math.exp(-3.6*t))
            for(let j=-1;j<=1;j++){
               const scallop=1+.071*j*Math.sin(12*t+phase)

@@ -1,3 +1,4 @@
+import {lettering} from './lettering.mjs'
 import {staticGlue} from './basis-wrapper.mjs'
 import {gzipSync,gunzipSync} from 'node:zlib'
 import {build as compile} from 'vite'
@@ -8,7 +9,7 @@ import {kit,runtime,join,read,sig,sha,hash,obj,json,write,rel,safe,safeName,exis
 import {processGLB,alternative} from './gltf.mjs'
 import {productionAudit,releaseCredits,needed,materialFile,typeface} from './audit.mjs'
 import {examine} from '../view/program.mjs'
-import {lanes,bytes13,text13,lightingLanes} from '../view/lanes.mjs'
+import {lanes,pageBytes,pageText,lightingLanes} from '../view/lanes.mjs'
 import {getProject} from './project.mjs'
 function viewFiles(style){
  const base=join(kit,'view'),files=new Map()
@@ -27,8 +28,8 @@ function viewFiles(style){
 function packed(p,frames=0){
  const source=fs.readFileSync(p)
  const arranged=frames?lightingLanes(source,frames):source
- const text=text13(gzipSync(arranged,{level:9}))
- const decoded=gunzipSync(bytes13(text))
+ const text=pageText(gzipSync(arranged,{level:9}))
+ const decoded=gunzipSync(pageBytes(text))
  assert.equal(hash(frames?lightingLanes(decoded,frames,true):decoded),hash(source),'binary failed to round-trip')
  return text
 }
@@ -38,20 +39,22 @@ function packModel(file){
  const encoded=gzipSync(filtered,{level:8})
  // Every production build verifies the exact inverse, also for optional
  // codecs with extension buffer views. The GLB stored in the project is unmodified.
- const text=text13(encoded)
- assert.equal(hash(lanes(gunzipSync(bytes13(text)),true)),sha(file),'GLB byte layout failed to round-trip')
+ const text=pageText(encoded)
+ assert.equal(hash(lanes(gunzipSync(pageBytes(text)),true)),sha(file),'GLB byte layout failed to round-trip')
  return text
 }
-function raw(p){
- const source=fs.readFileSync(p),s=text13(source)
- assert.equal(hash(bytes13(s)),hash(source),'font failed to round-trip')
+function raw(source){
+ const s=pageText(source)
+ assert.equal(hash(pageBytes(s)),hash(source),'font failed to round-trip')
  return s
 }
 export const py=n=>join(kit,'blender',n+'.py')
 export async function blender(dir,script,args={},name=script){
  const job=json(join(dir,name+'.json.job'),{...args,runtime,output:dir})
  const env=toolEnvironment(join(dir,'tmp'))
- await logged(executable('blender'),['-b','--factory-startup','--disable-autoexec','--offline-mode','--python-use-system-env','--python-exit-code','3','--python',py(script),'--',job],join(dir,name+'.log'),env,env.TMP)
+ // A private Python startup directory, scoped to this Blender process.
+ if(process.platform==='win32')env.PYTHONPATH=join(kit,'blender','host')
+ await logged(executable('blender'),['-b','--factory-startup','--disable-autoexec','--offline-mode',...(['stage','keeper','bake_actor'].includes(script)?['--threads','1']:[]),'--python-use-system-env','--python-exit-code','3','--python',py(script),'--',job],join(dir,name+'.log'),env,env.TMP)
 }
 export const files=(dir,...names)=>names.map(n=>join(dir,n))
 function bundleOutputs(d,items){return {outputs:files(d,...items)}}
@@ -90,17 +93,20 @@ export async function bake(j,opt={}){
    })
    relief=join(j.at(items.dir),'metal.blend')
  }
- if(!opt.asset||opt.asset==='scene'||opt.asset==='light')await stage(j,'scene',{model,tool,materials,relief:relief&&sha(relief),source:source&&sha(source),scripts:signatureOf(py('stage'),py('portable'),py('tangent'),py('surfaces'),recipe)},async d=>{
+ if(!opt.asset||opt.asset==='scene'||opt.asset==='light')await stage(j,'scene',{exportThreads:1,model,tool,materials,relief:relief&&sha(relief),source:source&&sha(source),scripts:signatureOf(py('stage'),py('portable'),py('tangent'),py('surfaces'),recipe)},async d=>{
    if(source)copy(source,join(d,'scene.blend'))
-   await blender(d,'stage',{model,recipe,source,relief,compressed:style==='relay'})
+   else await blender(d,'stage',{model,recipe,relief,compressed:style==='relay',masterOnly:true},'model')
+   // A fresh load avoids tessellation and tangent differences from the in-memory scene.
+   await blender(d,'stage',{model,source:join(d,'scene.blend')})
    return {...bundleOutputs(d,['raw.glb','exporter.glb','scene.blend','blender.json']),report:obj(join(d,'blender.json'))}
  })
  if(!opt.asset||opt.asset==='scene')await mesh(j,'scene',false)
  if(cast&&(!opt.asset||opt.asset==='actor')){
    const actorSource=asset('actorSource')
-   await stage(j,'performer',{tool,source:actorSource&&sha(actorSource),body:audit.materials.filter(x=>x.name.startsWith('people/')).map(x=>x.sha256),recipe:signatureOf(actorPath,py('portable'),py('keeper'),py('motion'),py('bake_actor'))},async d=>{
-     await blender(d,'keeper',{choreography:actorPath})
-     await blender(d,'bake_actor',{source:actorSource})
+   await stage(j,'performer',{exportThreads:1,tool,source:actorSource&&sha(actorSource),body:audit.materials.filter(x=>x.name.startsWith('people/')).map(x=>x.sha256),recipe:signatureOf(actorPath,py('portable'),py('keeper'),py('motion'),py('bake_actor'))},async d=>{
+     await blender(d,'keeper',{choreography:actorPath,metadataOnly:!!actorSource})
+     if(actorSource)copy(actorSource,join(d,'keeper.blend'))
+     await blender(d,'bake_actor',{adopted:!!actorSource})
      return {...bundleOutputs(d,['raw.glb','keeper.blend','motion.json','fit.json','actor.json']),report:obj(join(d,'actor.json'))}
    })
    await mesh(j,'performer',true)
@@ -158,8 +164,13 @@ export async function webBundle(j,config,mode='world',options={}){
  const field=config.bounce?join(stepDir(j,'indirect'),'field.bin'):null
  const story=options.program||obj(join(j.project,'story.json'))
  examine(config,story)
- const credits=releaseCredits({...config,basis,decoder:mode==='meshopt'})
- const inputs={config,mode,story,scene:sha(mesh),actor:actor&&sha(actor),motion:motion&&sha(motion),hdr:hdr&&sha(hdr),field:field&&sha(field),scripts:viewFiles(style),lock:sha(join(kit,'package-lock.json')),pipeline:sha(join(kit,'lib/build.mjs')),glue:basis?sha(join(kit,'lib/basis-wrapper.mjs')):undefined,notice:hash(credits)}
+ const scripts=viewFiles(style)
+ const originals=Object.keys(scripts).map(n=>read(join(kit,'view',n))).join('\n')
+ const font=lettering(fs.readFileSync(join(runtime,typeface().file)),
+   [originals,JSON.stringify({config,story}),releaseCredits({...config,basis,decoder:mode==='meshopt'})].join('\n'),
+   {full:config.output.fullFont===true})
+ const credits=releaseCredits({...config,basis,decoder:mode==='meshopt'},font.report)
+ const inputs={config,mode,story,scene:sha(mesh),actor:actor&&sha(actor),motion:motion&&sha(motion),hdr:hdr&&sha(hdr),field:field&&sha(field),scripts,font:font.report,lettering:sha(join(kit,'lib/lettering.mjs')),lock:sha(join(kit,'package-lock.json')),pipeline:sha(join(kit,'lib/build.mjs')),glue:basis?sha(join(kit,'lib/basis-wrapper.mjs')):undefined,notice:hash(credits)}
  const web=await stage(j,(options.program?'rehearsal-':'web-')+mode,inputs,async d=>{
    const target=mkdir(join(d,'web'))
    const embedded={name:'world-local-basis',enforce:'pre',transform(src,id){
@@ -180,7 +191,7 @@ export async function webBundle(j,config,mode='world',options={}){
    const chunks=(Array.isArray(result)?result.flatMap(b=>b.output):result.output).filter(f=>f.type==='chunk')
    assert(chunks.length===1,'expected one local runtime')
    const js=chunks[0].code
-   const payload={font:raw(join(runtime,typeface().file)),config,story,expectMaps,fallback:basis||mode==='meshopt'?packModel(keep):undefined,world:packModel(mesh),sky:hdr?packed(hdr):undefined,actor:actor?packModel(actor):undefined,motion:motion?packed(motion):undefined,
+   const payload={font:raw(font.bytes),config,story,expectMaps,fallback:basis||mode==='meshopt'?packModel(keep):undefined,world:packModel(mesh),sky:hdr?packed(hdr):undefined,actor:actor?packModel(actor):undefined,motion:motion?packed(motion):undefined,
      field:field?packed(field,config.bounce.states.length):undefined,transfer:field?obj(join(stepDir(j,'indirect'),'transfer.json')):undefined,credits}
    const shell=read(join(kit,'view/player.html'))
    const txt=t=>t.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
@@ -188,7 +199,7 @@ export async function webBundle(j,config,mode='world',options={}){
    const html=write(join(target,'index.html'),page),notice=write(join(target,'THIRD_PARTY.txt'),credits)
    const bytes=Buffer.byteLength(page)
    assert(mode!=='world'||bytes<config.resourceBudget.packageMiB*1048576,'page over budget '+bytes+' / '+config.resourceBudget.packageMiB+' MiB')
-   return {outputs:[html,notice],report:{bytes,mode,build:'self-contained',base:'relative',components:chunks[0].moduleIds?.map(n=>n.split('node_modules/').at(-1)).filter(n=>!n.includes(':')&&!n.startsWith('/'))?.length}}
+   return {outputs:[html,notice],report:{bytes,mode,font:font.report,build:'self-contained',base:'relative',components:chunks[0].moduleIds?.map(n=>n.split('node_modules/').at(-1)).filter(n=>!n.includes(':')&&!n.startsWith('/'))?.length}}
  })
  return join(j.at(web.dir),'web','index.html')
 }

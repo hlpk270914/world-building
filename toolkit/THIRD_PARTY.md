@@ -19,7 +19,7 @@
 - TypeScript、Three.js r188、Vite、glTF Transform、Khronos Validator 和 Playwright Core。Windows 实测浏览器选用 ungoogled-chromium 公开构建。主路径 WebGL 2，不调用云计算。宿主系统的驱动、图形栈和系统文字显示属于既有环境，包中没有复制系统字体或专有 SDK。
 - [CPU 编码构建](build/cpu-codecs.sh) 采用 FFmpeg、x264、zlib，另有原生 AAC。只分发源代码适配与构建配方。未将 GPL 编码器可执行文件放入播放器或源码 ZIP。
 - [CPU 纹理构建](build/cpu-textures.ps1) 单独编译 Basis Universal，关闭 OpenCL。未引入 KTX-Software 的可选解码部件。可选 KTX2 导出使用 Three.js 自带的 KTX2Loader、转码脚本和 WASM。加载器经 [构建钩子](lib/build.mjs) 内嵌。[胶合层](lib/basis-wrapper.mjs) 限定到核对过的版本，在不放宽脚本策略的情况下运行。变动在可重放源码中标明，原版依赖树不改写。只有对应候选需要这些二进制。
-- 播放器的界面、茶签和楹联使用随 Blender 发行的 Noto Sans CJK SC Regular，2.004，Adobe，OFL-1.1。网页内嵌未改动的 WOFF2、版权与许可，来源和许可的文件摘要见 THIRD_PARTY.json 的 fonts。横匾四字另用本项目原创笔画与浮雕。
+- 播放器的界面、茶签和楹联使用随 Blender 发行的 Noto Sans CJK SC Regular，2.004，Adobe，OFL-1.1。构建器保留源 WOFF2，按项目用字生成改名的 Quay Sans CJK SC 子集，保留在用字形、字形号、字距与字体替换规则，清除未选轮廓。子集沿用 OFL-1.1，网页内嵌许可、改动与版权信息。需要动态换字时可指定原字体。源和许可的摘要见 THIRD_PARTY.json 的 fonts，成品字体摘要见构建报告。横匾四字另用本项目原创笔画与浮雕。
 - 日常导览拟音在本机按物理事件合成，不含外来配乐、录音或广告音轨。实拍参考只用于观察，不提取人物身份、像素或声音，也不复制进网页。所采用的开放材质逐件另行登记。
 
 ## 复核与更新

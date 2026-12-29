@@ -1,10 +1,119 @@
 import fs from 'node:fs'
 import os from 'node:os'
+import {spawn} from 'node:child_process'
+import {createInterface} from 'node:readline'
 import assert from 'node:assert/strict'
-import {join,kit,sha,sig,json,obj,read,write,now,rel,exists,stepDir,stage,workspace} from './job.mjs'
+import {command,toolEnvironment,join,kit,sha,sig,json,obj,read,write,now,rel,exists,stepDir,stage,workspace} from './job.mjs'
 import {launch,driver,pixels,snap} from './browser.mjs'
 import {build} from './build.mjs'
 import {getProject} from './project.mjs'
+// Two coarse readings outside the measured interval. A switch between
+// readings cannot be ruled out. Keep power source separate from timing.
+function power(dir){
+ try{
+   const line=command('pwsh',['-NoLogo','-NoProfile','-NonInteractive','-Command',
+      'Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus.ToString()'],
+      {env:toolEnvironment(join(dir,'power')),timeout:12000})
+   return {at:now(),line:['Online','Offline'].includes(line)?line:'unknown'}
+ }catch{return {at:now(),line:'unknown'}}
+}
+// Optional read-only Windows telemetry. Struct offsets were checked
+// against the x64 10.0.26100.0 d3dkmthk.h, ADAPTERINFO (20 bytes),
+// QUERY_DEVICE_IDS and NODE/ADAPTER_PERFDATA. No SDK or vendor CLI
+// is required to run the sampler. Zero/unavailable values become null.
+// One lightweight child for the whole measurement. Requests do not
+// accumulate. Closing the pipe or the parent ends the reader.
+const sensor=String.raw`$ErrorActionPreference='Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+public static class WorldTelemetry {
+ [StructLayout(LayoutKind.Sequential)] struct AdapterList { public uint count;public IntPtr items;}
+ [StructLayout(LayoutKind.Sequential)] struct AdapterQuery { public uint handle, kind; public IntPtr value;public uint bytes;}
+ [DllImport("gdi32.dll",ExactSpelling=true)] static extern int D3DKMTEnumAdapters2(ref AdapterList list);
+ [DllImport("gdi32.dll",ExactSpelling=true)] static extern int D3DKMTQueryAdapterInfo(ref AdapterQuery query);
+ [DllImport("gdi32.dll",ExactSpelling=true)] static extern int D3DKMTCloseAdapter(ref uint handle);
+ static byte[] Read(uint handle,uint kind,int length){
+   var b=new byte[length];var pin=GCHandle.Alloc(b,GCHandleType.Pinned);
+   try{
+     var q=new AdapterQuery{handle=handle,kind=kind,value=pin.AddrOfPinnedObject(),bytes=(uint)length};
+     return D3DKMTQueryAdapterInfo(ref q)==0?b:null;
+   }finally{pin.Free();}
+ }
+ static double? Frequency(byte[] b,int offset){return b==null||BitConverter.ToUInt64(b,offset)==0?null:(double?)(BitConverter.ToUInt64(b,offset)/1e6);}
+ static double? Value(byte[] b,int offset,double unit=1){return b==null||BitConverter.ToUInt32(b,offset)==0?null:(double?)(BitConverter.ToUInt32(b,offset)/unit);}
+ public static List<object> Poll(){
+   var data=new List<object>();
+   if(IntPtr.Size!=8)return data;
+   var e=new AdapterList();
+   if(D3DKMTEnumAdapters2(ref e)!=0||e.count==0||e.count>64)return data;
+   var count=e.count;
+   e.items=Marshal.AllocHGlobal((int)count*20);
+   try{
+     if(D3DKMTEnumAdapters2(ref e)!=0||e.count>count)return data;
+     for(int i=0;i<e.count;i++){
+       var h=(uint)Marshal.ReadInt32(e.items,i*20);
+       try{
+         var id=Read(h,31,28);var raw=Read(h,62,64);
+         if(raw==null)continue;
+         var cap=Read(h,63,40);var engine=Read(h,61,56);
+         if(!Value(raw,56).HasValue && !Frequency(raw,8).HasValue && !Frequency(engine,8).HasValue)continue;
+         data.Add(new {slot=i,pciVendor=Value(id,4),device=Value(id,8),
+           tempC=Value(raw,56,10),warningC=Value(cap,32,10),
+           coreMHz=Frequency(engine,8),maxMHz=Frequency(engine,16),
+           vramMHz=Frequency(raw,8),maxVramMHz=Frequency(raw,16)});
+       }finally{D3DKMTCloseAdapter(ref h);}
+     }
+   }finally{Marshal.FreeHGlobal(e.items);}
+   return data;
+ }
+}
+"@
+while([Console]::ReadLine() -eq 'sample'){
+  $sample = [WorldTelemetry]::Poll()
+  [Console]::WriteLine((ConvertTo-Json -Depth 4 -Compress -InputObject @($sample)))
+}`
+function observeAdapters(dir,report){
+ const samples=report.adapterSamples=[]
+ report.sensor='unavailable'
+ if(process.platform!=='win32'||process.arch!=='x64')return
+ let proc
+ try{
+    proc=spawn('pwsh',['-NoLogo','-NoProfile','-NonInteractive','-Command',sensor],{
+      windowsHide:true,cwd:kit,env:toolEnvironment(join(dir,'power')),stdio:['pipe','pipe','ignore']})
+ }catch{return}
+ let queued=false,sent,closed=false
+ proc.stdin.on('error',()=>{closed=true})
+ proc.stdout.on('error',()=>{closed=true})
+ const done=new Promise(yes=>{
+   proc.once('error',()=>{closed=true;yes()})
+   proc.once('close',()=>{closed=true;yes()})
+ })
+ const lines=createInterface({input:proc.stdout,crlfDelay:Infinity})
+ lines.on('line',line=>{
+   if(!queued)return
+   queued=false
+   try{
+     const devices=JSON.parse(line)
+     if(!Array.isArray(devices)||!devices.length||devices.length>64)return
+     samples.push({sent,received:now(),devices})
+     report.sensor='Win32 D3DKMT, physical adapter 0 and engine 0 per device. Sample time bounded by send and receipt. Null if unavailable.'
+   }catch{}
+ })
+ function request(){
+    if(queued||closed||!proc.stdin.writable)return
+    queued=true;sent=now();proc.stdin.write('sample\n')
+ }
+ request()
+ const timer=setInterval(request,1500)
+ return async ()=>{
+    clearInterval(timer)
+    proc.stdin.end()
+    const timeout=setTimeout(()=>{if(!closed)proc.kill()},4000)
+    try{await done}finally{clearTimeout(timeout);lines.close()}
+ }
+}
 const percentile=(r,p)=>r[Math.max(0,Math.ceil(p*r.length)-1)]
 const renderer=/NVIDIA GeForce RTX 4060 Laptop GPU/i
 function summarize(rows){
@@ -43,7 +152,7 @@ async function route(page,config,hour,level,seconds,warmup){
    a.stop();a.set(home);a.glide(0)
    const initial=a.memory(),rows=[],stages=[]
    a.commitFrame();const before=await raf()
-   const start=a.play()
+   const start=a.play(),routeEpochMs=Date.now()+start-performance.now()
    let old=before.scheduled
    let last=start,id=a.stats().frame,missed=0
    while(last-start<seconds*1000){
@@ -64,7 +173,7 @@ async function route(page,config,hour,level,seconds,warmup){
    const final=a.stop(),memory=a.memory(),wallMs=performance.now()-start
    for(let i=0;i<45&&pending.length;i++)poll((await raf()).time)
    if(pending.length)throw Error('GPU stalled')
-   return {hour,level,seconds,warmup,initial,memory,rows,stages,missed,final,wallMs}
+   return {hour,level,seconds,warmup,initial,memory,rows,stages,missed,final,wallMs,routeEpochMs}
  },{config,hour,level,seconds,warmup})
 }
 async function cycle(page,dir,c){
@@ -178,6 +287,7 @@ export async function benchmark(j,opt={}){
  const receipt=await stage(j,step,{index:sha(index),script:sha(join(kit,'lib/benchmark.mjs')),driver:sha(join(kit,'lib/browser.mjs')),levels,sections,duration,warm,runClock,headed:!!opt.headed,nonce:opt.repeat||null},async dir=>{
    const report={at:now(),runs:[],liveClock:null,resourceSampling:'Three renderer counters, JS heap and process-independent available RAM samples. GPU allocation is estimated, not a vendor telemetry reading.',host:[]}
    const outputs=[]
+   const endSensors=observeAdapters(dir,report)
    const monitor=setInterval(()=>report.host.push({at:now(),availableBytes:os.freemem(),rssHarnessBytes:process.memoryUsage().rss}),1500)
    try{
     await launch(dir,b=>driver(b,index,async(page,meta)=>{
@@ -189,10 +299,11 @@ export async function benchmark(j,opt={}){
       if(opt.only!=='clock')for(const hour of sections){
        for(const level of levels){
         const name=level+'-'+String(hour).replace('.','h')
+        const startPower=power(dir)
         const data=await route(page,c,hour,level,duration,warm)
         const summary=summarize(data.rows)
         summary.minPhysicalFree=Math.min(...report.host.map(s=>s.availableBytes))
-        const row={name,real,quality:level,hour,...summary,memoryMiB:data.memory.estimatedMiB,from:data.initial.estimatedMiB,
+        const row={name,real,routeEpochMs:data.routeEpochMs,power:[startPower,power(dir)],quality:level,hour,...summary,memoryMiB:data.memory.estimatedMiB,from:data.initial.estimatedMiB,
            lastTextures:data.final.textures,lastGeometries:data.final.geometries,meetsHigh:real&&!quick&&summary.elapsedMs>=60000&&summary.p95<=33.4&&summary.fps>=29.95,
            near60:real&&!quick&&summary.fps>=59.4}
         assert(summary.elapsedMs>=duration*1000-.01,'short route')
@@ -222,11 +333,13 @@ export async function benchmark(j,opt={}){
       }
       if(runClock){
          console.log('real 720 s + 60 s lock starting '+now())
+         const startPower=power(dir)
          report.liveClock=await cycle(page,dir,c)
+         report.clockPower=[startPower,power(dir)]
          outputs.push(join(dir,'clock.json'));console.log('clock completed '+now())
       }
     }),{headed:!!opt.headed})
-   }finally{clearInterval(monitor)}
+   }finally{clearInterval(monitor);await endSensors?.()}
    report.finished=now()
    outputs.push(json(join(dir,'benchmark.json'),report))
    return {outputs,report:{passes:report.runs.filter(x=>x.quality==='high'&&x.meetsHigh).length,clock:!!report.liveClock,routeSeconds:duration,renderer:report.driver.initial.gpu}}

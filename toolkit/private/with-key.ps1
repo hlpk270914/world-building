@@ -1,6 +1,6 @@
 #requires -Version 7.2
 # Scope the agent to one trusted CLI operation. No global git/ssh changes.
-[CmdletBinding()]param([ValidateSet('check','publish','continue')][string]$Action='check',[string]$Run,[string]$Version)
+[CmdletBinding()]param([ValidateSet('check','publish','continue','release-kit')][string]$Action='check',[string]$Run,[string]$Version)
 $ErrorActionPreference='Stop'
 $priv=Join-Path $env:LOCALAPPDATA 'WorldBuilding'
 $binding=Get-Content -LiteralPath "$priv\binding.json" -Raw | ConvertFrom-Json

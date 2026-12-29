@@ -182,3 +182,214 @@ export function rushHat(hull:T.Group){
  band.material.name='Hat welt';band.castShadow=band.receiveShadow=true;conical.add(band)
  return conical
 }
+
+// Read the actual local planes before static batching folds their
+// object transforms into the geometry. Both shoes follow the camber.
+export function pilotStation(hull:T.Object3D){
+ hull.updateWorldMatrix(true,true)
+ const inv=hull.matrixWorld.clone().invert()
+ const seat=new T.Box3()
+ const boards:{id:string,box:T.Box3,center:T.Vector3,up:T.Vector3,toBoard:T.Matrix4}[]=[]
+ eachMesh(hull,o=>{
+    const id=o.userData.worldID||''
+    if(!/^(Thwart plank(?:\.\d+)?|Oarsman seat)$/.test(id))return
+    const local=inv.clone().multiply(o.matrixWorld)
+    o.geometry.computeBoundingBox()
+    const box=o.geometry.boundingBox!.clone()
+    if(id==='Oarsman seat'){seat.copy(box).applyMatrix4(local);return}
+    const center=box.getCenter(V());center.y=box.max.y
+    boards.push({id,center:center.applyMatrix4(local),box,up:V(0,1,0).transformDirection(local),toBoard:local.invert()})
+ })
+ if(seat.isEmpty()||boards.length<2)throw Error('pilot supports missing')
+ const mid=seat.getCenter(V())
+ const pads=[1,-1].map(sign=>{
+    const x=mid.x+sign*.171
+    const board=boards.reduce((a,b)=>Math.abs(a.center.x-x)<Math.abs(b.center.x-x)?a:b)
+    if(board.up.y<.91)throw Error('pilot deck tilt')
+    const foot=board.center.clone().add(V(-.01*sign,.079,0))
+    foot.z=mid.z-.315
+    const tilt=new T.Quaternion().setFromUnitVectors(V(0,1,0),board.up)
+    return {...board,foot,tilt}
+ })
+ return {mid,pads,seat}
+}
+// Transport the original normal and weave tangent by the change in
+// the area-weighted geometric normal. Shared UV cuts retain the same
+// normal on either side while each tangent follows its own island.
+function recutNormals(g:T.BufferGeometry,copy:T.BufferGeometry){
+ const src=g.getAttribute('position'),dst=copy.getAttribute('position')
+ const original=g.getAttribute('normal'),strand=g.getAttribute('tangent'),tri=g.index!
+ const groups=new Map<string,{before:T.Vector3,after:T.Vector3}>()
+ const at=Array.from({length:src.count},(_,i)=>{
+    const id=[src.getX(i),src.getY(i),src.getZ(i),original.getX(i),original.getY(i),original.getZ(i)].map(x=>Math.round(x*1e5)).join('/')
+    let entry=groups.get(id)
+    if(!entry){entry={before:V(),after:V()};groups.set(id,entry)}
+    return entry
+ })
+ const a=V(),b=V(),c=V()
+ for(const [key,p] of [['before',src],['after',dst]] as const){
+   for(let j=0;j<tri.count;j+=3){
+     const x=tri.getX(j),y=tri.getX(j+1),z=tri.getX(j+2)
+     a.fromBufferAttribute(p,x)
+     b.fromBufferAttribute(p,y).sub(a)
+     b.cross(c.fromBufferAttribute(p,z).sub(a))
+     at[x][key].add(b);at[y][key].add(b);at[z][key].add(b)
+   }
+ }
+ const rotation=new T.Quaternion()
+ const normal=new T.BufferAttribute(new Float32Array(src.count*3),3)
+ const tangent=new T.BufferAttribute(new Float32Array(src.count*4),4)
+ for(let i=0;i<src.count;i++){
+   const {before,after}=at[i]
+   if(before.lengthSq()>1e-22&&after.lengthSq()>1e-22)rotation.setFromUnitVectors(before.normalize(),after.normalize())
+   else rotation.identity()
+   a.fromBufferAttribute(original,i).applyQuaternion(rotation).normalize()
+   b.fromBufferAttribute(strand,i).applyQuaternion(rotation).normalize()
+   normal.setXYZ(i,a.x,a.y,a.z)
+   tangent.setXYZW(i,b.x,b.y,b.z,strand.getW(i))
+ }
+ copy.setAttribute('normal',normal);copy.setAttribute('tangent',tangent)
+}
+
+// The lower front remains in the pilot's seated frame throughout
+// the stroke. Refit a diffuse contact term to its actual surface.
+function hemShade(root:T.Object3D,local:T.Matrix4){
+ const coat=root.getObjectByName('Tailored_jacket') as T.SkinnedMesh
+ const m=local.clone().multiply(coat.matrixWorld)
+ const sheet=coat.geometry,uv=sheet.getAttribute('uv'),p=sheet.getAttribute('position')
+ const cells=new Map<number,T.Vector3[]>()
+ const id=(i:number,j:number,k:number)=>i*65536+j*256+k
+ const bin=(v:number)=>Math.floor(v/.047)
+ for(let i=0;i<p.count;i++){
+   if(p.getY(i)>1.01||uv.getX(i)>1.4)continue
+   const v=coat.getVertexPosition(i,V()).applyMatrix4(m)
+   const n=id(bin(v.x),bin(v.y),bin(v.z))
+   if(!cells.has(n))cells.set(n,[])
+   cells.get(n)!.push(v)
+ }
+ for(const key of ['legl','legr']){
+   const leg=root.getObjectByName(key) as T.SkinnedMesh<T.BufferGeometry,T.MeshStandardMaterial>
+   const M=local.clone().multiply(leg.matrixWorld),v=V()
+   const pos=leg.geometry.getAttribute('position')
+   const rgb=new T.BufferAttribute(new Float32Array(3*pos.count).fill(1),3)
+   for(let n=0;n<pos.count;n++){
+      if(pos.getY(n)<.481)continue
+      leg.getVertexPosition(n,v).applyMatrix4(M)
+      let r2=.047**2
+      const x=bin(v.x),y=bin(v.y),z=bin(v.z)
+      for(let i=x-1;i<=x+1;i++)for(let j=y-1;j<=y+1;j++)for(let k=z-1;k<=z+1;k++){
+         const nearby=cells.get(id(i,j,k))
+         if(nearby)for(const q of nearby)r2=Math.min(r2,q.distanceToSquared(v))
+      }
+      const shade=1.-T.MathUtils.smoothstep(Math.sqrt(r2),.001,.046)
+      rgb.setXYZ(n,1.-.736*shade,1.-.708*shade,1.-.685*shade)
+   }
+   leg.geometry.setAttribute('color',rgb)
+   leg.material=leg.material.clone()
+   leg.material.vertexColors=true
+ }
+}
+
+// Dress the pilot in his own seated cut. Each thigh stays in the
+// same position relative to the boat while the trunk rolls over it.
+// Preserve the original mesh and its animation for all other people.
+export function fitPilot(root:T.Object3D,boat:T.Object3D,seat:number){
+ const local=boat.matrixWorld.clone().invert()
+ const front=new Set(['Waist_sash','Tailored_jacket','Folded_placket','Rolled_piping','Placket_stitches','Silk_wrapped_toggles','Interlocked_cord'])
+ const S=T.MathUtils.smoothstep
+ root.traverse(o=>{
+   if(!(o instanceof T.SkinnedMesh))return
+   const leg=o.name==='legl'||o.name==='legr'
+   if(!leg&&!front.has(o.name))return
+   const g:T.BufferGeometry=o.geometry,copy=new T.BufferGeometry()
+   copy.setIndex(g.index);copy.morphAttributes=g.morphAttributes
+   copy.morphTargetsRelative=g.morphTargetsRelative
+   if(!copy.morphTargetsRelative&&copy.morphAttributes.position?.length)throw Error('pilot needs relative cloth channels')
+   for(const [key,a] of Object.entries(g.attributes)){
+     if(key!=='position'&&key!=='skinWeight'&&key!=='skinIndex'){copy.setAttribute(key,a);continue}
+     const count=a.count*a.itemSize
+     const data=key==='skinIndex'?new Uint16Array(count):new Float32Array(count)
+     for(let i=0;i<a.count;i++)for(let j=0;j<a.itemSize;j++)data[i*a.itemSize+j]=a.getComponent(i,j)
+     copy.setAttribute(key,new T.BufferAttribute(data,a.itemSize))
+   }
+   const p=copy.getAttribute('position'),ids=copy.getAttribute('skinIndex'),weights=copy.getAttribute('skinWeight')
+   const at=o.skeleton.bones.findIndex(b=>b.name==='pelvis')
+   if(at<0)throw Error('pilot pelvis missing')
+   const shell=o.name==='Tailored_jacket'
+   const A=local.clone().multiply(o.matrixWorld).multiply(o.bindMatrixInverse)
+   const joint=o.skeleton.bones.map((b,i)=>A.clone().multiply(b.matrixWorld).multiply(o.skeleton.boneInverses[i]).multiply(o.bindMatrix))
+   const M=new T.Matrix4(),v=V(),base=V()
+   for(let i=0;i<p.count;i++){
+     base.fromBufferAttribute(p,i)
+     const {x,y,z}=base
+     if(leg){
+       if(y<.392)continue
+       // Invert the actual mixed bone transform, including the existing
+       // pressure shape. Preserve sole registration and the bent knee.
+       M.elements.fill(0)
+       for(let k=0;k<4;k++){
+          const w=weights.getComponent(i,k)
+          if(w===0)continue
+          const b=joint[ids.getComponent(i,k)].elements
+          for(let j=0;j<16;j++)M.elements[j]+=b[j]*w
+       }
+       o.getVertexPosition(i,v).applyMatrix4(o.matrixWorld).applyMatrix4(local)
+       const support=S(v.z,-.046,.003)
+       const patch=seat+.00012
+       const cushion=v.y-patch
+       const lift=cushion<-.001?0:cushion<.004?(cushion+.001)**2/.01:cushion-.0015
+       const bound=(patch+lift-v.y)*(1-S(cushion,.005,.028))
+       const lap=S(v.z,-.236,-.046)*(1-S(v.z,.046,.219))
+       const relax=lap*S(v.y,.521,.631)
+       const delta=support*bound-0.023*relax
+       if(Math.abs(delta)<1e-9)continue
+       if(Math.abs(M.determinant())<1e-8)throw Error('singular pilot weights')
+       const back=M.invert().elements
+       p.setXYZ(i,x+back[4]*delta,y+back[5]*delta,z+back[6]*delta)
+       continue
+     }
+     if(shell&&g.attributes.uv.getX(i)>1.4){
+       const t=1.-g.attributes.uv.getY(i),left=x>0
+       // Reserve the extra cloth on the compressed side of each armhole.
+       const [dx,dy,dz]=left?[.016,-.020,.013]:[.045,.003,.002]
+       const amount=S(t,0,0.047)*(1-S(t,0.097,0.211))*(left?S(z,-.026,.068):1-S(y,1.181,1.261))
+
+       p.setXYZ(i,x+(left?1:-1)*dx*amount,y+dy*amount,z+dz*amount)
+       continue
+     }
+     if(y>=1.131)continue
+     // Hold the hip and the wrap low. Spread the bending moment over
+     // the fabric above the sash, instead of pulling it into the thigh.
+     const rigid=1.-S(y,1.014,1.131)
+     if(rigid>0){
+       let channel=-1,least=1.
+       for(let k=0;k<4;k++){
+          if(ids.getComponent(i,k)===at){channel=k;break}
+          if(weights.getComponent(i,k)<least){channel=k;least=weights.getComponent(i,k)}
+       }
+       for(let k=0;k<4;k++)weights.setComponent(i,k,(1.-rigid)*weights.getComponent(i,k))
+       weights.setComponent(i,channel,weights.getComponent(i,channel)+rigid)
+       ids.setComponent(i,channel,at)
+     }
+     if(y>.957)continue
+     const flank=S(Math.abs(x),.147,.197)
+     const u=1.-S(y,.891,.957)
+     const lip=S(z,.004,.096)
+     const pad=S(Math.abs(x),.008,.108)
+     const lift=u*(0.015+0.007*pad)*lip
+     const ease=u*(0.011+.006*flank)*lip
+     const flare=flank*(1-S(y,.844,.961))*0.012
+     const x0=Math.abs(x),fluted=S(x0,.125,.178),edge=1.-S(y,.786,.947)
+     const weighted=fluted*(1.-S(x0,.181,.217))
+     const belly=(16*(1.-S(x0,.026,.078))+6.3*S(x0,.079,.132)+5*S(x,.0,.086))*S(z,.024,.093)
+     const drop=(32*weighted+belly)*.001
+     const drape=.001*(26*S(x0,.171,.208)+8*(1.-S(Math.abs(z),.009,.092)))
+     p.setXYZ(i,x+Math.sign(x)*(flare-drape*edge),y+lift-edge*drop,z+ease)
+   }
+   recutNormals(g,copy)
+   if(!copy.getAttribute('position').count)throw Error('empty pilot panel')
+   Object.defineProperty(copy.userData,'pattern',{value:g.getAttribute('position')})
+   o.geometry=copy
+ })
+ hemShade(root,local)
+}

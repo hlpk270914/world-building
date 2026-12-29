@@ -122,8 +122,8 @@ export function typeface(){
    license:'OFL-1.1',terms:'https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE',
    licenseFile:'blender/blender-5.2.6-windows-x64/license/spdx/OFL-1.1.txt',
    licenseDigest:'0d4fe5bc00f05cd54c6f4cab983e1d4f412f000e4cb80fb58b913a5c1fb50cb2',
-   purpose:'offline type and generated sign textures',modified:false,distributed:true,
-   inWorkflowZIP:false,notice:'unchanged in the player with attribution, copy of OFL and original font metadata'
+   purpose:'offline type and generated sign textures',modified:'Project-specific Quay Sans CJK SC subset by lib/lettering.mjs. The original is used for fullFont or when the subset does not fit.',distributed:true,
+   inWorkflowZIP:false,notice:'Keep attribution, OFL terms and metadata. Subsets retain the OFL and use a different family name. The source WOFF2 is read-only.'
  },true)
  assert(sha(join(runtime,item.file))===item.digest&&sha(join(runtime,item.licenseFile))===item.licenseDigest,'font or OFL changed')
  return item
@@ -157,9 +157,10 @@ export function auditRun(j,deep=true){
  console.log(JSON.stringify({at:result.at,tools:result.tools.length,sourceArchives:result.ingredients.length,installed:result.npm.filter(o=>o.installed).length,materials:result.materials.length,report:j.data.audit.file}))
  return result
 }
-export function releaseCredits(config){
+export function releaseCredits(config,font){
  const face=typeface()
- const raw=read(join(kit,'node_modules/three/LICENSE'))+'\n\n'+[face.name+' '+face.version,face.author,face.terms,read(join(runtime,face.licenseFile))].join('\n')
+ const changes=font?.modified?font.family+' · project subset of '+face.name+' by World Toolkit. OFL-1.1. Character map and unused outlines reduced, family renamed. Original copyrights and licence retained.\n'+font.sha256+'\n':''
+ const raw=read(join(kit,'node_modules/three/LICENSE'))+'\n\n'+changes+[face.name+' '+face.version,face.author,face.terms,read(join(runtime,face.licenseFile))].join('\n')
  let mesh=''
  if(config.basis)mesh='\n\nKTX2Loader · Three.js / Basis Universal (Binomial LLC) / ktx-parse + zstddec (Don McCurdy) / Zstandard\n'+
    ['Apache-2.0','ktx-parse','zstddec','zstd','emscripten'].map(n=>read(join(kit,'notices',n+'.txt'))).join('\n')
