@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import {command,toolEnvironment,join,kit,sha,sig,json,obj,read,write,now,rel,exists,stepDir,stage,workspace} from './job.mjs'
 import {launch,driver,pixels,snap} from './browser.mjs'
 import {build} from './build.mjs'
+import {hands} from './controls.mjs'
 import {getProject} from './project.mjs'
 // Two coarse readings outside the measured interval. A switch between
 // readings cannot be ruled out. Keep power source separate from timing.
@@ -122,7 +123,7 @@ function summarize(rows){
  const max=(i)=>Math.max(...rows.map(a=>a[i]))
  const values=i=>rows.map(a=>a[i]).filter(Number.isFinite).sort((a,b)=>a-b),scheduled=values(11),latency=values(12)
  return {frames:times.length,elapsedMs:sum,fps:1000/mean,median:percentile(times,.50),p95:percentile(times,.95),p99:percentile(times,.99),
-   maxMs:max(1),over33ms:rows.filter(x=>x[1]>33.4).length,over50ms:rows.filter(x=>x[1]>50).length,peakCalls:max(3),peakTriangles:max(4),peakTextures:max(5),peakGeometry:max(6),peakJsHeap:max(7),scheduledP95:percentile(scheduled,.95),fencePollP95:percentile(latency,.95),peakInFlight:max(13),colourPeakCalls:max(14),colourPeakTriangles:max(15),shadowPeakCalls:max(16),shadowPeakTriangles:max(17),reflectionPeakCalls:max(18),reflectionPeakTriangles:max(19),prePeakCalls:max(20),prePeakTriangles:max(21),slow}
+   maxMs:max(1),over33ms:rows.filter(x=>x[1]>33.4).length,over50ms:rows.filter(x=>x[1]>50).length,over100ms:rows.filter(x=>x[1]>100).length,peakCalls:max(3),peakTriangles:max(4),peakTextures:max(5),peakGeometry:max(6),peakJsHeap:max(7),scheduledP95:percentile(scheduled,.95),fencePollP95:percentile(latency,.95),peakInFlight:max(13),colourPeakCalls:max(14),colourPeakTriangles:max(15),shadowPeakCalls:max(16),shadowPeakTriangles:max(17),reflectionPeakCalls:max(18),reflectionPeakTriangles:max(19),prePeakCalls:max(20),prePeakTriangles:max(21),slow}
 }
 async function route(page,config,hour,level,seconds,warmup){
  return page.evaluate(async ({config,hour,level,seconds,warmup})=>{
@@ -154,11 +155,13 @@ async function route(page,config,hour,level,seconds,warmup){
    a.commitFrame();const before=await raf()
    const start=a.play(),routeEpochMs=Date.now()+start-performance.now()
    let old=before.scheduled
-   let last=start,id=a.stats().frame,missed=0
+   let last=start,id=a.stats().frame,missed=0,hidden=0,unfocused=0
    while(last-start<seconds*1000){
      const {time,scheduled}=await raf(),elapsed=(time-start)/1000
      poll(time)
      const s=a.stats()
+     if(document.hidden)hidden++
+     if(!document.hasFocus())unfocused++
      if(s.frame<=id){missed++;continue}
      if(time>last){
        const item=[+elapsed.toFixed(6),+(time-last).toFixed(4),+routeAt(Math.max(0,(last-start)*.001)).toFixed(5),s.calls,s.triangles,s.textures,s.geometries,performance.memory?.usedJSHeapSize||null,null,s.sim,s.frame,+(scheduled-old).toFixed(4),null,pending.length+1,s.passes.mainCalls,s.passes.mainTriangles,s.passes.shadowCalls,s.passes.shadowTriangles,s.passes.reflectedCalls,s.passes.reflectedTriangles,s.passes.preCalls,s.passes.preTriangles]
@@ -173,7 +176,7 @@ async function route(page,config,hour,level,seconds,warmup){
    const final=a.stop(),memory=a.memory(),wallMs=performance.now()-start
    for(let i=0;i<45&&pending.length;i++)poll((await raf()).time)
    if(pending.length)throw Error('GPU stalled')
-   return {hour,level,seconds,warmup,initial,memory,rows,stages,missed,final,wallMs,routeEpochMs}
+   return {hour,level,seconds,warmup,initial,memory,rows,stages,missed,hidden,unfocused,final,wallMs,routeEpochMs}
  },{config,hour,level,seconds,warmup})
 }
 async function cycle(page,dir,c){
@@ -273,18 +276,68 @@ async function cycle(page,dir,c){
  json(join(dir,'clock.json'),state)
  return {marks:r.marks,frames:r.frames,maxAnkle:r.maxAnkle,maxGrip:r.maxGrip,secondsLocked:state.secondsLocked,pausedSim:state.pause.sim-state.f.sim,resumedSim:state.resume.sim-state.pause.sim}
 }
+// Measure the shipping HTML, including its normal HUD, outside inspection
+// mode. Keep independent startup, keyboard events and adapter samples.
+// Interactive input delivery depends on frame rate. Only the separate
+// fixed-time replay is suitable for position-by-position equality.
+async function controlsBenchmark(j,opt,index,c,levels){
+ assert(!opt.quick&&c.diurnal&&c.cast&&c.cameras.wake,'controls use the full waterfront walk')
+ const selection=opt['default-gpu']?'default':'performance'
+ const key={index:sha(index),code:['benchmark','browser','controls'].map(f=>sha(join(kit,'lib',f+'.mjs'))),levels,selection,headed:!!opt.headed,nonce:opt.repeat||null}
+ const receipt=await stage(j,'bench-controls-'+selection,key,async dir=>{
+   const report={at:now(),version:1,runs:[],selection,web:key.index,script:key.code[2],
+     rows:'elapsed ms,interval ms,frame,simulation s,eye xyz,look xyz,fov deg,submissions,triangles,mode,contact tests',
+     marks:'elapsed ms,trusted event,code,x,y,deltaY,draw number since start',
+     method:'Normal file URL. One sample per animation callback after a new draw with the HUD visible. Excludes preroll. Neither a presentation timestamp nor input latency.'}
+   const outputs=[],stop=observeAdapters(dir,report)
+   try{
+     await launch(dir,b=>driver(b,index,async(page,meta)=>{
+       const {gpu,canvas,programs,timing,pixelRatio,deviceRatio}=meta.initial
+       const real=renderer.test(gpu)
+       assert.deepEqual(canvas,[1920,1080]);assert.equal(pixelRatio,1)
+       Object.assign(report,{initialQuality:meta.initial.quality,gpu,canvas,programs,timing,pixelRatio,deviceRatio,real,offline:meta.offline,errors:meta.errors,net:meta.net,browser:meta.version,coldMs:meta.coldMs})
+       assert(!meta.initial.manual&&meta.offline,'normal offline page required')
+       if(selection!=='default')assert(real,'the target discrete GPU was not active')
+       const measured=selection==='default'&&!opt.level?[meta.initial.quality]:!opt.level&&meta.initial.quality==='performance'?['performance','high']:levels
+       for(const level of measured){
+         const begin=power(dir)
+         const sample=await hands(page,level)
+         sample.power=[begin,power(dir)]
+         const csv=join(dir,level+'.csv')
+         const header='elapsed_ms,dt_ms,frame,simulation_s,x,y,z,look_x,look_y,look_z,fov_deg,draws,triangles,mode,tests'
+         write(csv,header+'\n'+sample.rows.map(row=>row.join(',')).join('\n')+'\n')
+         delete sample.rows
+         sample.csv={file:level+'.csv',sha256:sha(csv)}
+         report.runs.push(sample)
+         outputs.push(csv)
+         console.log(JSON.stringify({selection,gpu,level,...sample.summary,gaps:sample.gaps}))
+       }
+     },{manual:false,profile:opt.level}),{headed:!!opt.headed,defaultGPU:selection==='default'})
+   }finally{await stop?.()}
+   report.until=now()
+   outputs.push(json(join(dir,'controls.json'),report))
+   return {outputs,report:{selection,renderer:report.gpu,coldMs:report.coldMs,readings:report.runs.map(s=>({quality:s.quality,...s.summary}))}}
+ })
+ console.log('benchmark '+receipt.dir)
+ return receipt
+}
+
 export async function benchmark(j,opt={}){
+ const lite=opt.level==='lite',defaultGPU=!!opt['default-gpu']
+ assert(!defaultGPU||opt.only==='controls'||lite,'default-gpu requires controls or lite')
  const index=await build(j),c=getProject(j)
  const quick=!!opt.quick
  const sections=opt.only==='day'?[12]:opt.only==='night'?[20.5]:[12,20.5]
  const levels=opt.level?[opt.level]:['high','performance']
- for(const level of levels)assert(['high','performance'].includes(level))
+ if(lite)assert(c.style==='quay'&&['controls','day','night','routes'].includes(opt.only),'lite requires a specific waterfront route or controls')
+ for(const level of levels)assert(['high','performance','lite'].includes(level))
+ if(opt.only==='controls')return controlsBenchmark(j,opt,index,c,levels)
  const duration=quick?9:60,warm=quick?3:12
  if(opt.only)assert(['day','night','clock','routes'].includes(opt.only),'unsupported measurement')
  if(opt.only==='clock')assert(!quick&&c.cast&&c.diurnal&&c.cameras.wake,'full water scene required')
  const runClock=!!c.cast&&c.diurnal&&!quick&&(!opt.only||opt.only==='clock')
- const step=quick?'quick-benchmark':opt.only?'bench-'+opt.only:'benchmark'
- const receipt=await stage(j,step,{index:sha(index),script:sha(join(kit,'lib/benchmark.mjs')),driver:sha(join(kit,'lib/browser.mjs')),levels,sections,duration,warm,runClock,headed:!!opt.headed,nonce:opt.repeat||null},async dir=>{
+ const step=(quick?'quick-benchmark':opt.only?'bench-'+opt.only:'benchmark')+(lite?'-lite':'')
+ const receipt=await stage(j,step,{index:sha(index),script:sha(join(kit,'lib/benchmark.mjs')),driver:sha(join(kit,'lib/browser.mjs')),levels,sections,duration,warm,runClock,defaultGPU,headed:!!opt.headed,nonce:opt.repeat||null},async dir=>{
    const report={at:now(),runs:[],liveClock:null,resourceSampling:'Three renderer counters, JS heap and process-independent available RAM samples. GPU allocation is estimated, not a vendor telemetry reading.',host:[]}
    const outputs=[]
    const endSensors=observeAdapters(dir,report)
@@ -294,18 +347,26 @@ export async function benchmark(j,opt={}){
       report.driver=meta
       const initial=meta.initial
       assert.deepEqual(initial.canvas,[1920,1080])
-      const real=renderer.test(initial.gpu);report.targetRenderer=real
+      const is4060=renderer.test(initial.gpu),isUHD=/Intel.*UHD Graphics/i.test(initial.gpu)
+      const real=lite?(defaultGPU?isUHD:is4060):is4060
+      report.targetRenderer=real;report.request=lite&&defaultGPU?'Intel UHD':'RTX 4060 Laptop'
+      assert.equal(!!initial.eco,lite,'unexpected rendering profile');assert.equal(initial.pixelRatio,1)
       if(!quick&&!real)throw Error('the requested physical GPU was not active')
       if(opt.only!=='clock')for(const hour of sections){
        for(const level of levels){
         const name=level+'-'+String(hour).replace('.','h')
         const startPower=power(dir)
         const data=await route(page,c,hour,level,duration,warm)
+        assert.equal(data.final.quality,level,'quality drift')
         const summary=summarize(data.rows)
         summary.minPhysicalFree=Math.min(...report.host.map(s=>s.availableBytes))
+        const eligible=!quick&&real&&data.hidden===0&&summary.elapsedMs>=60000&&data.final.canvas[0]===1920&&data.final.canvas[1]===1080&&data.final.pixelRatio===1
         const row={name,real,routeEpochMs:data.routeEpochMs,power:[startPower,power(dir)],quality:level,hour,...summary,memoryMiB:data.memory.estimatedMiB,from:data.initial.estimatedMiB,
-           lastTextures:data.final.textures,lastGeometries:data.final.geometries,meetsHigh:real&&!quick&&summary.elapsedMs>=60000&&summary.p95<=33.4&&summary.fps>=29.95,
-           near60:real&&!quick&&summary.fps>=59.4}
+           hidden:data.hidden,unfocused:data.unfocused,eligible,
+           lastTextures:data.final.textures,lastGeometries:data.final.geometries,meetsHigh:level==='high'&&eligible&&summary.p95<=33.4&&summary.fps>=29.95,
+           meetsMedium:level==='performance'&&eligible&&summary.p95<=33.4&&summary.fps>=29.95,
+           meetsLite:lite&&isUHD&&eligible&&summary.fps>=24&&summary.p95<=50&&summary.over100ms<=.01*summary.frames,
+           near60:eligible&&summary.fps>=59.4,steady60:eligible&&summary.fps>=59.4&&summary.p95<=16.8}
         assert(summary.elapsedMs>=duration*1000-.01,'short route')
         for(const r of data.rows){
           assert(r.length===22&&r.slice(14).every(v=>Number.isSafeInteger(v)&&v>=0),'unexpected draw tally')
@@ -338,11 +399,11 @@ export async function benchmark(j,opt={}){
          report.clockPower=[startPower,power(dir)]
          outputs.push(join(dir,'clock.json'));console.log('clock completed '+now())
       }
-    }),{headed:!!opt.headed})
+    },{lite}),{headed:!!opt.headed,defaultGPU})
    }finally{clearInterval(monitor);await endSensors?.()}
    report.finished=now()
    outputs.push(json(join(dir,'benchmark.json'),report))
-   return {outputs,report:{passes:report.runs.filter(x=>x.quality==='high'&&x.meetsHigh).length,clock:!!report.liveClock,routeSeconds:duration,renderer:report.driver.initial.gpu}}
+   return {outputs,report:{passes:report.runs.filter(x=>x.meetsHigh||x.meetsMedium||x.meetsLite).length,measured:report.runs.length,clock:!!report.liveClock,routeSeconds:duration,renderer:report.driver.initial.gpu}}
  })
  console.log('benchmark '+receipt.dir)
  return receipt

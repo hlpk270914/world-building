@@ -20,6 +20,8 @@ const help=`World · local production   ${publicSpec()}
   node world.mjs roam <run> --views <JSON双机位数组>
   node world.mjs compare <run> --shot hero [--bypass meshopt] [--time 8] [--roi x,y,w,h]
   node world.mjs benchmark <run> [--quick] [--only routes|day|night|clock] [--level high|performance] [--repeat new-id]
+  node world.mjs benchmark <run> --only routes --level lite [--default-gpu] [--repeat new-id]
+  node world.mjs benchmark <run> --only controls [--default-gpu] [--level high|performance|lite] [--repeat new-id]
   node world.mjs render <run> [--seconds 4] [--interrupt-after 12] [--reserve-gib N]
   node world.mjs resume <run> [--reserve-gib N]
   node world.mjs deliver <run> --version v1.0.0 [--proof-only] [--reserve-gib N]
@@ -35,7 +37,7 @@ const help=`World · local production   ${publicSpec()}
 定稿与公开范围需由用户明确指定。常规构建、审片、交付均不会推送。`
 const [op,...rest]=process.argv.slice(2)
 const args=[],opts=Object.create(null)
-const switches=new Set(['original','foss','full','gray','cycles','stills','no-cycles','dry-run','quick','faults','manual','sequence','proof-only','preview','headed','no-write','all','refresh'])
+const switches=new Set(['original','foss','full','gray','cycles','stills','no-cycles','dry-run','quick','faults','manual','sequence','default-gpu','proof-only','preview','headed','no-write','all','refresh'])
 const values=new Set(['sha256','asset','style','seed','version','level','only','approved','time','hour','exposure','shot','sun','wet','seconds','interrupt-after','reserve-gib','variant','camera','views','bypass','wall','roi','pin','repeat','note','release'])
 for(let i=0;i<rest.length;i++){
  const s=rest[i]
@@ -48,6 +50,7 @@ for(let i=0;i<rest.length;i++){
  }
 }
 if(opts.wall!==undefined)assert(op==='review'&&opts.full&&!opts.gray,'wall requires a full colour review')
+if(opts['default-gpu'])assert(op==='benchmark'&&(opts.only==='controls'||opts.level==='lite'),'default-gpu requires interactive controls or the lite route')
 if(opts['reserve-gib']!==undefined){
  assert(['deliver','render','resume','space'].includes(op),'frame reserve only applies to movies or planning')
  const value=opts['reserve-gib']

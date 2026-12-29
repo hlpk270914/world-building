@@ -18,13 +18,13 @@ export async function serve(directory,base='/'){
  await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
  return {url:'http://127.0.0.1:'+listener.address().port+base,close:()=>{listener.close();listener.closeAllConnections()}}
 }
-export async function launch(dir,fn,{headed=false}={}){
+export async function launch(dir,fn,{headed=false,defaultGPU=false}={}){
  const temp=mkdir(join(dir,'browser'))
  const env=toolEnvironment(temp),keys=['TMP','TEMP','TMPDIR'],old=keys.map(k=>process.env[k])
  for(const k of keys)process.env[k]=temp
  let browser
  try{
-  const args=['--enable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check','--force_high_performance_gpu','--force-high-performance-gpu','--use-angle=d3d11','--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--disable-background-timer-throttling']
+  const args=['--enable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check',...(defaultGPU?[]:['--force_high_performance_gpu','--force-high-performance-gpu','--use-angle=d3d11']),'--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--disable-background-timer-throttling']
   browser=await chromium.launch({env,headless:!headed,args,chromiumSandbox:true,executablePath:executable('chromium'),downloadsPath:temp,artifactsDir:temp,timeout:50000})
   const actual=browser.version(),expected=obj(join(kit,'tools.lock.json')).chromium.version.split('-')[0]
   assert.equal(actual,expected,'unexpected browser version')
@@ -50,7 +50,11 @@ export async function driver(browser,index,func,opt={}){
    })
    if(!index)return await func(page,{version:browser.version(),errors,net,messages})
    const uri=local?index:pathToFileURL(index).href
-   await page.goto(uri+(opt.manual===false?'':'#review'+(opt.gray?'&gray':'')+(opt.noDecoder?'&nodecoder':'')),{waitUntil:'load',timeout:120000})
+   const mode=opt.manual===false?'':'review'+(opt.gray?'&gray':'')+(opt.noDecoder?'&nodecoder':'')
+   if(opt.profile&&(!['lite','performance','high'].includes(opt.profile)||mode))throw Error('unknown interactive profile')
+   const requested=opt.profile==='performance'?'standard':opt.profile
+   const hash=[mode,opt.lite?'lite':requested].filter(Boolean).join('&')
+   await page.goto(uri+(hash?'#'+hash:''),{waitUntil:'load',timeout:120000})
    try{await page.waitForFunction(()=>window.__world?.ready||window.__failure,null,{timeout:opt.startupTimeout??300000})}
    catch(e){
       const stage=await page.locator('#status').textContent({timeout:1600}).catch(()=>null)
@@ -113,7 +117,17 @@ export async function interactive(page,where,jump=true){
  await click('sound')
  const sound=await status();assert(sound.audio.state==='running'&&!sound.audio.muted,'audio unlock')
  await click('action');const changed=await status();assert(changed.active!==initial.active,'no interaction')
- await click('quality');const quality=await status();assert(quality.quality!==initial.quality)
+ const profiles=!!await page.locator('#profiles').count()
+ if(initial.quality==='lite'){
+    await click('quality')
+    assert(await page.locator('#guide[open]').count()===1)
+    await click('back')
+ }else{
+    await click('quality')
+    await page.waitForFunction(last=>{const s=window.__world.stats();return !s.switching&&s.quality!==last},initial.quality,{timeout:180000})
+ }
+ const quality=await status()
+ assert(initial.quality==='lite'?quality.quality==='lite':quality.quality!==initial.quality)
  await click('tour');await page.waitForTimeout(420)
  const guide=await status();assert(guide.mode==='tour'&&guide.photo>0)
  await page.mouse.move(630,440);await page.mouse.down();await page.mouse.move(827,488,{steps:6});await page.mouse.up()
@@ -125,7 +139,10 @@ export async function interactive(page,where,jump=true){
  await click('sound');assert((await status()).audio.muted)
  await page.keyboard.press('t');const jumped=await status();assert(Math.abs(jumped.hour-resumed.hour)>.015)
  await click('tour');await page.waitForTimeout(1020);const joined=await status();assert(joined.mode==='tour')
- await click('reset');const reset=await status();assert(reset.mode==='view'&&reset.active&&reset.quality===initial.quality)
+ await click('reset');const reset=await status();assert(reset.mode==='view'&&reset.active)
+ // The current three-tier viewer preserves a player's choice on reset.
+ // Review and legacy pages return to the recipe's profile.
+ assert.equal(reset.quality,profiles?quality.quality:initial.quality,'quality after reset')
  await page.evaluate(()=>window.__world.stop())
  if(where){
    await page.screenshot({path:join(where,'interface.png'),type:'png'})

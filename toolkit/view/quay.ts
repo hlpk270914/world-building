@@ -147,7 +147,197 @@ function compactDepth(source:number[],indices:number[]){
  for(let i=0;i<indices.length;i++)indices[i]=remap[indices[i]]
  return new T.BufferAttribute(data.slice(0,3*used),3)
 }
-function depthCells(ctx:Context,excluded:Set<T.Object3D>){
+// Secondary views are several times smaller than the presentation image.
+// Select a second index range without copying the vertex streams.
+// Picking, collision, early depth and both discrete-GPU primary views
+// always use the original range. Lite permits a projected-error choice
+// outside the close-up zone. Protect UV seams on that path.
+// No component pruning. The normal draw path remains valid without WASM.
+import {MeshoptSimplifier as reducer} from 'meshoptimizer/simplifier'
+function secondaryIndex(g:T.BufferGeometry,tolerance:number,ratio:number,keepSeams=false){
+ const positions=g.getAttribute('position'),src=g.index
+ if(!src||src.count<576||src.count%3||g.groups.length>0||g.drawRange.start!==0||g.drawRange.count!==Infinity)return
+ let coords:Float32Array
+ if(positions.itemSize===3&&!positions.normalized&&positions instanceof T.BufferAttribute&&positions.array instanceof Float32Array)coords=positions.array
+ else{
+   coords=new Float32Array(positions.count*3)
+   for(let i=0;i<positions.count;i++){
+     coords[i*3]=positions.getX(i);coords[i*3+1]=positions.getY(i);coords[i*3+2]=positions.getZ(i)
+   }
+ }
+ const target=3*Math.max(12,Math.floor(src.count*ratio/3))
+ const [low,error]=reducer.simplify(new Uint32Array(src.array),coords,3,target,tolerance,keepSeams?['ErrorAbsolute']:['ErrorAbsolute','Permissive'])
+ if(!low.length||low.length>=src.count*.93||!(error<=tolerance*1.01))return
+ return {low,error}
+}
+function depthLevel(g:T.BufferGeometry,eco:boolean){
+ if(!eco)return
+ const q=secondaryIndex(g,.0046,.126)
+ if(!q)return
+ const [remap,count]=reducer.compactMesh(q.low)
+ const attr=g.getAttribute('position')
+ const smaller=new T.BufferGeometry(),pos=new Float32Array(count*3)
+ for(let i=0;i<remap.length;i++){
+   const k=remap[i]
+   if(k!==0xffffffff){
+     pos[k*3]=attr.getX(i);pos[k*3+1]=attr.getY(i);pos[k*3+2]=attr.getZ(i)
+   }
+ }
+ smaller.setIndex(new T.BufferAttribute(q.low,1))
+ smaller.setAttribute('position',new T.BufferAttribute(pos,3));smaller.computeBoundingBox();smaller.computeBoundingSphere()
+ return smaller
+}
+// A lock is a strip of paired vertices, not an unordered triangle soup.
+// Retain the root, the tip, the winding and both sides of *every* lock.
+// Check the actual exported strips. No inference from the vertex numbers.
+function combedIndex(g:T.BufferGeometry,tolerance:number){
+ const positions=g.getAttribute('position'),ix=g.index
+ if(!ix||!positions||ix.count%6||g.groups.length||g.drawRange.start||g.drawRange.count!==Infinity)return
+ const v=ix.array,span:number[]=[],edge:[number,number][]=[]
+ const a=new T.Vector3(),b=new T.Vector3(),p=new T.Vector3()
+ let worst=0,strands=0
+ function limit(i:number,j:number){
+    let split=0,error=-1
+    for(let side=0;side<2;side++){
+       a.fromBufferAttribute(positions,edge[i][side])
+       b.fromBufferAttribute(positions,edge[j][side]).sub(a)
+       const m=Math.max(1e-16,b.lengthSq())
+       for(let h=i+1;h<j;h++){
+         p.fromBufferAttribute(positions,edge[h][side]).sub(a)
+         const t=T.MathUtils.clamp(p.dot(b)/m,0,1)
+         const e=p.addScaledVector(b,-t).lengthSq()
+         if(e>error){error=e;split=h}
+       }
+    }
+    if(error>tolerance*tolerance){limit(i,split);limit(split,j);return}
+    worst=Math.max(worst,error)
+    span.push(edge[i][0],edge[i][1],edge[j][1],edge[i][0],edge[j][1],edge[j][0])
+ }
+ function finish(){
+   if(edge.length<2)return
+   limit(0,edge.length-1);strands++;edge.length=0
+ }
+ for(let k=0;k<v.length;k+=6){
+   const fan=v[k]===v[k+3]&&v[k+2]===v[k+4]
+   const flipped=v[k+1]===v[k+3]&&v[k+2]===v[k+5]
+   if(!fan&&!flipped)return
+   const last=edge.at(-1)
+   if(last&&(last[0]!==v[k]||last[1]!==v[k+1]))finish()
+   if(!edge.length)edge.push([v[k],v[k+1]])
+   edge.push(fan?[v[k+5],v[k+2]]:[v[k+2],v[k+4]])
+   if(edge.length>80)return
+ }
+ finish()
+ if(!strands||span.length>=ix.count*.93)return
+ return {low:new Uint32Array(span),error:Math.sqrt(worst),strands}
+}
+function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
+ const {cam,renderer,scene}=ctx
+ const ranges=new Map<T.BufferGeometry,{count:number,first:number,error:number}>()
+ const processed=new Set<T.BufferGeometry>()
+ let original=0,lod=0,worst=0,locks=0,hairSource=0,hairReduced=0
+ scene.updateMatrixWorld()
+ scene.traverse(o=>{
+   if(!(o instanceof T.Mesh)||o instanceof T.BatchedMesh||o instanceof T.InstancedMesh||!o.layers.isEnabled(0))return
+   const g=o.geometry as T.BufferGeometry
+   if(processed.has(g))return
+   processed.add(g)
+   const mat=String(o.material?.name||'')
+   if(/^(tea|Eyes|Eyelashes|Eyebrows|Hair|Guard hairs|Sable undercoat)$/.test(mat))return
+   const comb=/^(Soft black|Warm black|Dormant silver)$/.test(mat)
+   if(comb&&!ctx.config.eco)return
+   const scale=Math.max(1,o.matrixWorld.getMaxScaleOnAxis())
+   const threshold=(o instanceof T.SkinnedMesh?.00118:.0032)*(ctx.config.eco?1:.668)/scale
+   const coarse=comb?combedIndex(g,.00248/scale):undefined
+   if(coarse){locks+=coarse.strands;hairSource+=g.index!.count/3;hairReduced+=coarse.low.length/3}
+   const keepSeams=!!ctx.config.eco&&!o.userData.earlyExact&&!/^Skin|^Eyes/.test(mat)
+   const q=comb?coarse:secondaryIndex(g,threshold,o instanceof T.SkinnedMesh?.172:.19,keepSeams)
+   if(!q) return
+   const ix=g.index!,first=ix.count,count=q.low.length
+   const combined=ix.array instanceof Uint16Array?new Uint16Array(first+count):new Uint32Array(first+count)
+   combined.set(ix.array);combined.set(q.low,first)
+   g.setIndex(new T.BufferAttribute(combined,1));g.setDrawRange(0,first)
+   ranges.set(g,{count,first,error:comb?0:q.error});worst=Math.max(worst,q.error*scale);original+=first/3;lod+=count/3
+ })
+ const draw=renderer.renderBufferDirect
+ // Mirrors have a separate camera-space light array in Three. Preserve the
+ // engine's program and uniform bindings per view rather than rewiring each
+ // physical material on every crossing. Inherit the live material so that
+ // pose-dependent maps, colour, exposure and fine surface uniforms stay live.
+ const views=new Map<T.Material,Map<number,T.Material>>()
+ function viewFor(m:T.Material,id:number){
+   let bank=views.get(m)
+   if(!bank)views.set(m,bank=new Map())
+   let v=bank.get(id)
+   if(!v){
+     const stamp=new T.Material()
+     v=Object.create(m,{
+       id:{value:stamp.id},uuid:{value:stamp.uuid},
+       _listeners:{writable:true,value:undefined}
+     }) as T.Material
+     bank.set(id,v)
+   }
+   return v
+ }
+ // Three issues two ordered draws for transparent double-sided surfaces.
+ // Do not collapse them: both glass interfaces contribute to reflections.
+ // A per-face slot avoids deriving full program parameters on each flip.
+ const faces=new Map<T.Material,{source:number,revision:number}>()
+ function twoSided(m:T.Material,view:number){
+   let state=faces.get(m)
+   if(!state)faces.set(m,state={source:m.version,revision:m.version})
+   if(m.version!==state.source+1)state.revision++
+   state.source=m.version
+   const slot=viewFor(m,2+view*2+m.side)
+   if(!Object.hasOwn(slot,'version')){
+     const generation=state
+     Object.defineProperty(slot,'version',{get:()=>generation.revision})
+   }
+   return slot
+ }
+ function select(camera:T.Camera,m:T.Material,o:T.Object3D,g:T.BufferGeometry){
+    if(m instanceof T.MeshDepthMaterial||m instanceof T.MeshDistanceMaterial){
+       const style=Number(o instanceof T.SkinnedMesh)+2*Number(o instanceof T.InstancedMesh)+4*Number(o instanceof T.BatchedMesh)
+       const key=16+style+8*m.side+32*Number(!!m.map)+64*Number(!!m.alphaMap)+128*Number(m.alphaTest>0)+256*Number(!!g.attributes.tangent)
+       const v=viewFor(m,key)
+       if(m instanceof T.MeshDistanceMaterial){
+         const metadata=renderer.properties
+         ;(metadata.get(v) as any).light=(metadata.get(m) as any).light
+       }
+       return v
+    }
+    if(!(m instanceof T.MeshStandardMaterial))return m
+    if(m.transparent&&!m.forceSinglePass&&m.side!==T.DoubleSide&&(m.name==='glass'||m.name==='Hair'))return twoSided(m,Number(camera!==cam))
+    if(camera===cam)return m
+    return viewFor(m,1)
+ }
+ const eyeSpace=new T.Sphere()
+ function atDistance(mesh:T.Object3D,g:T.BufferGeometry,error:number){
+   // No higher than one nominal pixel of projected simplification error
+   // at the nearest point on the object's enclosing sphere. Stay exact
+   // for the principal faces and for any surface enclosing the eye.
+   if(!ctx.config.eco||!(mesh instanceof T.Mesh)||!error)return false
+   if(mesh.userData.earlyExact)return false
+   if(mesh instanceof T.SkinnedMesh&&/^Skin|^Eyes/.test(mesh.material?.name))return false
+   if(!g.boundingSphere)g.computeBoundingSphere()
+   const bounds=mesh instanceof T.SkinnedMesh?mesh.boundingSphere:g.boundingSphere
+   if(!bounds)return false
+   eyeSpace.copy(bounds).applyMatrix4(mesh.matrixWorld).applyMatrix4(cam.matrixWorldInverse)
+   const near=-eyeSpace.center.z-eyeSpace.radius
+   const density=.5*renderer.domElement.height*cam.projectionMatrix.elements[5]
+   return near>1.15&&error*mesh.matrixWorld.getMaxScaleOnAxis()*density<near*.98
+ }
+ renderer.renderBufferDirect=function(camera,root,g,m,o,group){
+    const originalMaterial=m
+    m=select(camera,m,o,g)
+    const range=ctx.config.secondary&&ranges.get(g)
+    if(!range||group||camera===cam&&originalMaterial!==ambient&&!atDistance(o,g,range.error))return draw.call(this,camera,root,g,m,o,group)
+    g.setDrawRange(range.first,range.count)
+    try{return draw.call(this,camera,root,g,m,o,group)}finally{g.setDrawRange(0,range.first)}
+ }
+ return {info:{original,lod,worst,meshes:ranges.size,locks,hairSource,hairReduced},dispose(){renderer.renderBufferDirect=draw;ranges.clear();for(const bank of views.values())for(const m of bank.values())m.dispose();views.clear();faces.clear()}}
+}
+function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMaterial){
  const {world,scene}=ctx
  const layer=29
  const lights:T.LightShadow[]=[],points:T.PointLight[]=[]
@@ -196,15 +386,15 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
       // Split nearby walls finely for the travelling lamp. On the opposite
       // bank only the two solar cascades render these opaque structures.
       const near=p.x>-7.4&&p.x<4.96&&p.z<3.58&&p.z>-3.48
-      const width=near?1.89:6.7
-      const ix=Math.floor((p.x+.897)/width),iz=Math.floor((p.z+1.092)/(near?1.738:width))
+      const width=near?.794:5.8
+      const ix=Math.floor((p.x+.897)/width),iz=Math.floor((p.z+1.092)/(near?.793:width))
       // Separate the steps, furniture, header and the roof. A single
       // vertical column can otherwise reach every face of a cube shadow.
-      const slab=!near?0:p.y<.986?1:p.y<2.18?2:p.y<3.299?3:4
+      const slab=!near?0:p.y<.986?1:p.y<1.574?2:p.y<2.18?3:p.y<2.811?4:p.y<3.299?5:6
       if(Math.max(Math.abs(ix),Math.abs(iz))>480)throw Error('shadow cell coordinate range')
       // Keep the few long structural edges out of compact bevel
       // clusters. One cross-room triangle can enlarge an entire cell.
-      const limit=near?.463:2.0
+      const limit=near?.168:2.0
       const broad=a.distanceToSquared(b)>limit||a.distanceToSquared(c)>limit||b.distanceToSquared(c)>limit
       const key=(exact?268435456:0)+(broad?-(m.side+1):((slab*3+m.side)*1024+ix+512)*1024+iz+512)
       let cell=blocks.get(key)
@@ -218,13 +408,87 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
  pre.matrixWorldAutoUpdate=false
  let depthFaces=0
  const {renderer,cam}=ctx
- function prime(){
-    if(depthFaces===0||renderer.getRenderTarget()!==null)return false
+   // Shadow, ambient depth and early-Z share one packed buffer. The
+   // last uses the exact range. Apply cell box and lamp radius culling before packing
+   // the draws. A single multi-draw is one API submission, not one triangle.
+   const multi=renderer.extensions.has('WEBGL_multi_draw')&&T.REVISION==='188'&&ctx.config.depthRanges!==false
+   // The positions were transformed to world coordinates at packing
+   // time. All instance transforms are identity. Keep the multi-draw
+   // ranges but do not fetch and multiply a matrix per vertex.
+   const fast=multi&&ctx.config.fixedDepth!==false
+   const direct=<M extends T.Material>(m:M)=>{
+     if(fast)m.onBeforeCompile=shader=>{
+       shader.vertexShader='#undef USE_BATCHING\n'+shader.vertexShader
+     }
+     return m
+   }
+   // The contact material is shared with other objects. They are not
+   // BatchedMeshes, so the additional undef has no effect on them.
+   let anyExisting=false
+   scene.traverse(o=>{if(o instanceof T.BatchedMesh)anyExisting=true})
+   if(!anyExisting)direct(ambient)
+   const earlyLayer=26
+   const cohorts=new Map<number,{side:T.Side,exact:boolean,cells:T.BufferGeometry[]}>()
+   const batches:T.BatchedMesh[]=[]
+   const depthBins=()=>{
+     for(const {side,exact,cells} of cohorts.values()){
+       const scaled=cells.map(g=>depthLevel(g,!!ctx.config.hasReduced))
+       const all=cells.concat(scaled.filter((g):g is T.BufferGeometry=>!!g))
+       const count=all.reduce((sum,g)=>sum+g.getAttribute('position').count,0)
+       const elements=all.reduce((sum,g)=>sum+g.index!.count,0)
+       const material=exact?new T.MeshDepthMaterial({colorWrite:false,side}):new T.MeshBasicMaterial({side})
+       const draw=new T.BatchedMesh(cells.length,count,elements,material)
+       if(fast){
+         direct(material)
+         draw.customDepthMaterial=direct(new T.MeshDepthMaterial())
+         draw.customDistanceMaterial=direct(new T.MeshDistanceMaterial())
+       }
+       draw.sortObjects=false;draw.perObjectFrustumCulled=false
+       draw.name='Opaque depth · ranges'
+       draw.matrixAutoUpdate=false
+       draw.layers.set(layer)
+       draw.castShadow=true
+       if(exact){draw.layers.enable(20);draw.layers.enable(earlyLayer)}
+       const table=cells.map((g,i)=>{
+          const main=draw.addGeometry(g),id=draw.addInstance(main),proxy=scaled[i]
+          const cheap=proxy?draw.addGeometry(proxy):main
+         const bounds=g.boundingBox!.clone(),outer=bounds.clone().expandByScalar(.052)
+         return {id,bounds,outer,main,cheap,sphere:g.boundingSphere!.clone()}
+       })
+       draw.computeBoundingBox();draw.computeBoundingSphere()
+       draw.intersectsFrustum=f=>{
+          const lamp=points.find(l=>f===l.shadow.getFrustum())?.shadow.camera
+          let total=0
+          const low=ctx.config.secondary&&(!!lamp||lights.some(s=>s.getFrustum()===f)||cam.layers.isEnabled(20))
+          for(const entry of table){
+            const which=low?entry.cheap:entry.main
+            if(which!==draw.getGeometryIdAt(entry.id))draw.setGeometryIdAt(entry.id,which)
+            const ok=(!lamp||entry.bounds.distanceToPoint(lamp.position)<=lamp.far+.06)&&
+              f.intersectsSphere(entry.sphere)&&f.intersectsBox(entry.outer)
+            draw.setVisibleAt(entry.id,ok)
+            if(ok)total++
+          }
+          return total>0
+       }
+       group.add(draw);batches.push(draw)
+       cells.length=0
+     }
+   }
+ function prime(surface:T.WebGLRenderTarget|null=null){
+    if(depthFaces===0||renderer.getRenderTarget()!==surface)return false
     const active=renderer.shadowMap.enabled
+    const mask=cam.layers.mask,bg=scene.background,matrices=scene.matrixWorldAutoUpdate
     try{
        renderer.shadowMap.enabled=false
-       renderer.render(pre,cam)
-    }finally{renderer.shadowMap.enabled=active}
+       if(multi){
+          // The opaque ranges are static with identity world matrices.
+          cam.layers.set(earlyLayer);scene.background=null;scene.matrixWorldAutoUpdate=false
+          renderer.render(scene,cam)
+       }else renderer.render(pre,cam)
+    }finally{
+       cam.layers.mask=mask;scene.background=bg;scene.matrixWorldAutoUpdate=matrices
+       renderer.shadowMap.enabled=active
+    }
     return true
  }
  function dispose(){for(const m of depthMaterials.values())m.dispose()}
@@ -236,6 +500,14 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
    saved+=block.v.length/3-compact.count
    geom.setAttribute('position',compact);geom.setIndex(block.tri)
    geom.computeBoundingBox();geom.computeBoundingSphere()
+   if(multi){
+      const key=(block.exact?4:0)+block.side
+      if(!cohorts.has(key))cohorts.set(key,{side:block.side,exact:block.exact,cells:[]})
+      cohorts.get(key)!.cells.push(geom)
+      if(block.exact)depthFaces+=geom.index!.count/3
+      submitted+=geom.index!.count/3
+      continue
+   }
    let mat=colours.get(block.side)
    if(!mat){mat=new T.MeshBasicMaterial({side:block.side});colours.set(block.side,mat)}
    const shell=new T.Mesh(geom,mat)
@@ -271,12 +543,13 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>){
    }
    group.add(shell);submitted+=geom.index!.count/3
  }
+ if(multi)depthBins()
  if(submitted!==triangles)throw Error('opaque shadow topology changed')
  for(const original of affected)original.castShadow=false
  scene.add(group)
  for(const light of lights)light.camera.layers.enable(layer)
- for(const o of sources)o.layers.disable(20)
- return {prime,dispose,report:{casters,triangles,submitted,cells:blocks.size,lights:lights.length,saved,depthFaces,depthCells:pre.children.length}}
+ for(const o of sources){o.layers.disable(20);o.userData.earlyExact=true}
+ return {prime,dispose,report:{casters,triangles,submitted,cells:blocks.size,lights:lights.length,saved,depthFaces,depthCells:multi?[...blocks.values()].filter(x=>x.exact).length:pre.children.length,multi,fast,batches:batches.length}}
 }
 // Only solid plaster quads can hide a posed part. An authored name or a
 // box around a window is not sufficient. Verify two coplanar triangles
@@ -602,7 +875,32 @@ function orderSurfaces(ctx:Context){
  const key=(a:any)=>objects[a.id]??(count+a.id)
  const order=(a:any,b:any)=>a.groupOrder-b.groupOrder||a.renderOrder-b.renderOrder
  ctx.renderer.setOpaqueSort((a:any,b:any)=>order(a,b)||code(a)-code(b)||a.materialVariant-b.materialVariant||a.z-b.z||key(a)-key(b))
- ctx.renderer.setTransparentSort((a:any,b:any)=>order(a,b)||b.z-a.z||key(a)-key(b))
+ // A negative global renderOrder puts the glass in front of even the
+ // nearest hair. Use a separate depth key for each posed head. Preserve
+ // the layering of the undercoat, scalp cards and strands only within
+ // that head. Reproject for each mirror as well as the principal view.
+ const headAt=new Map<T.Object3D,T.Bone>()
+ const depth=new Map<T.Bone,number>()
+ ctx.scene.traverse(o=>{
+    if(!(o instanceof T.SkinnedMesh)||!o.material.transparent)return
+    if(!/^(Hair|Sable undercoat|Soft black|Warm black|Dormant silver|Guard hairs|Eyelashes|Eyebrows)$/.test(o.material.name))return
+    const bone=o.skeleton.getBoneByName('head')
+    if(bone){headAt.set(o,bone);depth.set(bone,0)}
+ })
+ const point=new T.Vector4(),clip=new T.Matrix4()
+ // Three r188 sorts by clip-space z, before the perspective divide.
+ ctx.scene.onBeforeRender=(_renderer,_scene,eye)=>{
+    clip.multiplyMatrices(eye.projectionMatrix,eye.matrixWorldInverse)
+    for(const head of depth.keys()){
+       const w=head.matrixWorld.elements
+       depth.set(head,point.set(w[12],w[13],w[14],1).applyMatrix4(clip).z)
+    }
+ }
+ const plane=(item:any)=>{
+    const bone=headAt.get(item.object)
+    return bone?depth.get(bone)!:item.z
+ }
+ ctx.renderer.setTransparentSort((a:any,b:any)=>a.groupOrder-b.groupOrder||plane(b)-plane(a)||a.renderOrder-b.renderOrder||key(a)-key(b))
 }
 
 // Stationary panels, roof timbers, jars, shelves, stone and wood intercept
@@ -735,11 +1033,19 @@ export function decorate(ctx:Context):Fx{
  }
  const grove=garden(ctx,ctx.config.geometry.bankTrees,true)
  const actors=cast(ctx,ferry,scull,lamp,pavements,station,blockers.hidden)
+ if(config.eco){
+   eachMesh(scene,o=>{
+      const m=o.material
+      for(const tex of [m.map,m.normalMap,m.aoMap,m.roughnessMap,m.metalnessMap,m.emissiveMap]){
+        if(tex&&tex.anisotropy>2)tex.anisotropy=2
+      }
+   })
+ }
  const lens=protectLens(ctx.cam,[world,ctx.actor.scene,...scene.children.filter(o=>o.name.startsWith('Visitor '))],actors.influenceBoxes)
  const allowed=(v:T.Vector3)=>clear(v.x,v.z)
  eachMesh(lamp,o=>{o.castShadow=false})
  const glow=new T.PointLight('#ffb054',1.52,2.36,1.84);scene.add(glow)
- glow.castShadow=true;glow.shadow.mapSize.set(384,384);glow.shadow.camera.near=.034;glow.shadow.camera.far=2.45
+ glow.castShadow=true;glow.shadow.mapSize.setScalar(ctx.config.eco?192:384);glow.shadow.camera.near=.034;glow.shadow.camera.far=2.45
  glow.shadow.normalBias=.009;glow.shadow.bias=-.00118
  // Derive light positions from the mounted objects, including edits to the
  // original model. Keep source order stable for high / realtime comparisons.
@@ -760,15 +1066,49 @@ export function decorate(ctx:Context):Fx{
  const occlusion=contact(ctx)
  const shadows=fixedVisibility(ctx,warm)
  const env=lighting(ctx,{uniforms:{...occlusion.uniforms,wbFixed:{value:shadows?.tex??null}}})
+ occlusion.connect(env.uniforms,shadows?.tex??null,warm)
  env.install(scene)
- const depth=ctx.skipBatch||gray?null:depthCells(ctx,new Set([left,right,ferry,scull,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')]))
+ let aux:ReturnType<typeof secondaryViews>|undefined
+ const buildDepth=()=>ctx.skipBatch||gray?null:depthCells(ctx,new Set([left,right,ferry,scull,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')]),occlusion.material)
+ let depth:ReturnType<typeof depthCells>=null
  const water=river(ctx,env.uniforms)
  orderSurfaces(ctx)
  const clear=(x:number,z:number)=>!walls.some(([xa,xb,za,zb])=>x>xa-.143&&x<xb+.143&&z>za-.143&&z<zb+.143)
  let previous=true,angle=1,lastTime=-1,phase=0,wet=0
  const origin=new T.Vector3()
+ // A draw computes a single pose. Ambient occlusion, early depth, the
+ // camera, and both mirrors read those same bone matrices. Invalidate
+ // by draw serial, not by time — a seek or interaction can change a pose
+ // at exactly the same clock tick. Do not cache developer probes.
+ let serial=0,shared=false
+ const restore=new Map<T.Skeleton,()=>void>()
+ const sharePose=!gray&&config.sharePose!==false&&T.REVISION==='188'
+ if(sharePose)scene.traverse(o=>{
+   if(!(o instanceof T.SkinnedMesh)||restore.has(o.skeleton))return
+   const sk=o.skeleton,prepare=sk.update
+   let last=-1
+   restore.set(sk,prepare)
+   sk.update=function(){
+     if(shared&&last===serial)return
+     prepare.call(this)
+     last=shared?serial:-1
+   }
+ })
+ let wasAuto=true
+ function unlock(){
+   if(shared){scene.matrixWorldAutoUpdate=wasAuto;shared=false}
+ }
  return {
-  primeDepth:depth?.prime,
+  afterFrame:unlock,
+  async prepare(){
+    if(reducer.supported&&!ctx.skipBatch&&!gray){
+      try{await reducer.ready;config.hasReduced=true}catch{config.hasReduced=false}
+    }
+    depth=buildDepth()
+    if(config.hasReduced)aux=secondaryViews(ctx,occlusion.material)
+    orderSurfaces(ctx)
+  },
+  primeDepth:(surface?:T.WebGLRenderTarget|null)=>depth?.prime(surface)??false,
   tick(t,active,w,quality,h,dt){
    if(ctx.showcase&&Math.abs(t-lastTime)>.12||lastTime<0)angle=active?1:0
    if(active!==previous&&ctx.showcase&&dt===0)angle=active?1:0
@@ -776,6 +1116,7 @@ export function decorate(ctx:Context):Fx{
    previous=active;lastTime=t
    left.rotation.y=-1.18*angle;right.rotation.y=.936*angle
    grove.update()
+   config.secondary=quality!=='high'&&!!config.hasReduced
    env.update(t,h,w,quality)
    const observation=env.flight,live=gray?0:observation.electric
    const bs=animateBoat(ferry,scull,config.geometry.boat,t);phase=bs.phase
@@ -810,8 +1151,14 @@ export function decorate(ctx:Context):Fx{
    for(const m of finishes.lit)m.emissiveIntensity=gray?0:m.name==='paperDusk'?.002+live*.094:m.name==='paperEmber'?.007+live*.328:m.name==='Shade glow'?.184+.69*live:m.name==='bar'?.011+.451*live:m.name.startsWith('Shade')?.086+.853*live:.19+.96*live
    wet=e.wbWet.value
    blockers.update()
-   occlusion.render(quality==='high')
    water.tick(t,observation.day,w,quality,observation.sun,observation.light,observation.sky,origin,glow.intensity)
+   if(sharePose){
+     wasAuto=scene.matrixWorldAutoUpdate
+     if(wasAuto)scene.updateMatrixWorld()
+     scene.matrixWorldAutoUpdate=false
+     serial++;shared=true
+   }
+   occlusion.render(quality==='high')
   },
   jump(){actors.reset()},
   corridor(from,to){
@@ -844,7 +1191,7 @@ export function decorate(ctx:Context):Fx{
     }
     try{return {...grip,pilot:actors.crew(pose)}}finally{pose(Math.max(0,lastTime))}
   },
-  describe(){return {soles,litter:ctx.textures.occlusion.userData.litter,footprints,wind:finishes.wind,depth:depth?.report,fixed:shadows?.info,blockers:blockers.info(),guard:lens.info(),zones:grove.info(),people:actors.info(),infusion:infusion.info(),open:env.flight.open,warm:env.flight.warm,traffic:env.flight.guests,lamp:glow.position.toArray(),ferry:ferry.position.toArray(),gates:gates.map(g=>g.position.y),phase,day:env.flight.day,lights:env.flight.electric,wet,angle,water:water.state()}},
-  extraBytes:()=>water.memory()+occlusion.bytes()+(shadows?.bytes()||0),dispose(){depth?.dispose();shadows?.dispose();occlusion.dispose();water.dispose();env.dispose();actors.dispose()}
+  describe(){return {soles,litter:ctx.textures.occlusion.userData.litter,footprints,wind:finishes.wind,secondary:aux?.info,depth:depth?.report,fixed:shadows?.info,blockers:blockers.info(),guard:lens.info(),zones:grove.info(),people:actors.info(),infusion:infusion.info(),open:env.flight.open,warm:env.flight.warm,traffic:env.flight.guests,lamp:glow.position.toArray(),ferry:ferry.position.toArray(),gates:gates.map(g=>g.position.y),phase,day:env.flight.day,lights:env.flight.electric,wet,angle,water:water.state()}},
+  extraBytes:()=>water.memory()+occlusion.bytes()+(shadows?.bytes()||0),dispose(){unlock();for(const [sk,update] of restore)sk.update=update;restore.clear();aux?.dispose();depth?.dispose();shadows?.dispose();occlusion.dispose();water.dispose();env.dispose();actors.dispose()}
  }
 }

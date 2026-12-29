@@ -16,6 +16,101 @@ function action(root:T.Object3D,clips:T.AnimationClip[]){
    mixer.update(0)
  }}
 }
+// Shape this keeper's own combed part after fitting the other patrons.
+// Deform the cap, rooted undercoat, guide ribbons and shadow geometry
+// together at rest. Millimetre elevations only: no cut into the skull.
+// Carry frames by the local differential to keep the normal map aligned.
+function combKeeper(root:T.Object3D){
+ const {sin,cos,abs,sqrt}=Math,step=T.MathUtils.smoothstep
+ const ripple=(p:number)=>1/(1+p*p)
+ function swept(x:number,y:number,z:number,out:T.Vector3){
+    out.set(x,y,z)
+    if(y<1.535)return out
+    const t=y-1.556,u=z-.046
+    const n=1/sqrt(x*x+(t+.018)**2+u*u+.00009)
+    const top=step(t,-.021,.041)
+    const crest=step(t,.002,.062)
+    const forward=step(u,-.038,.085)
+    const banks=x+.03+.231*(z-.124)+.0068*sin(.79-19*z)-.167*t
+    const split=ripple(banks/.0071),left=1-step(banks,-.019,.013)
+    const finger=banks+.0053*sin(44*t+16*u+.63)+.0027*sin(98*x-43*t)
+    const curl=sin(137*finger+.93+36*t-11*u)
+    const tuft=.00145*curl+.000835*sin(239*finger-49*u+.617)+.000354*cos(355*finger+19*t)
+    const volume=(.00569-.00257*left+.00182*sin(46*x+32*t-39*u)+tuft)*(1-.54*split)
+    const bank=top*(.613+.387*forward)*(.5*(volume+sqrt(volume*volume+.000002))+.00117)
+    // Project the longitudinal bend onto the scalp tangent plane.
+    const side=crest*(.0024+.01018*forward)*(.937-1.32*left)*(.617+.383*ripple((x-.01)/.038))
+    const bend=top*forward*(-.0005-.00582*ripple((finger-.016)/.016))*(1-.92*split)
+    const lift=bank-(x*side+bend*(t+.018))*n
+    return out.set(x+side+lift*x*n,y+bend+lift*(t+.018)*n,z+lift*u*n)
+ }
+ const a=V(),b=V(),c=V(),p=V(),v=V(),w=V(),J=new T.Matrix3(),N=new T.Matrix3()
+ const d=.00003125
+ const groom=['Soft black','Warm black','Dormant silver','Hair','Sable undercoat']
+ eachMesh(root,o=>{
+    if(!groom.includes(o.material.name))return
+    const g=o.geometry,q=new T.BufferGeometry()
+    if(!g.index||Object.keys(g.morphAttributes).length||g.groups.length)throw Error('keeper crown topology')
+    q.name=g.name;q.setIndex(g.index)
+    for(const [k,v] of Object.entries(g.attributes))q.setAttribute(k,v)
+    const P=g.getAttribute('position'),U=g.getAttribute('normal'),Tg=g.getAttribute('tangent')
+    const count=P.count
+    const attr=(width:number)=>new T.BufferAttribute(new Float32Array(count*width),width)
+    const dst=attr(3),norm=attr(3),tan=Tg?attr(4):null
+    for(let i=0;i<count;i++){
+       const x=P.getX(i),y=P.getY(i),z=P.getZ(i)
+       swept(x,y,z,p);dst.setXYZ(i,p.x,p.y,p.z)
+       v.fromBufferAttribute(U,i)
+       if(tan)w.fromBufferAttribute(Tg,i)
+       if(y>=1.535){
+          swept(x+d,y,z,a).sub(p);swept(x,y+d,z,b).sub(p);swept(x,y,z+d,c).sub(p)
+          J.set(a.x,b.x,c.x,a.y,b.y,c.y,a.z,b.z,c.z).multiplyScalar(1/d)
+          if(!(J.determinant()>.01))throw Error('reversed crown differential')
+          v.applyMatrix3(N.copy(J).invert().transpose()).normalize()
+          if(tan)w.applyMatrix3(J).normalize()
+       }
+       norm.setXYZ(i,v.x,v.y,v.z)
+       if(tan)tan.setXYZW(i,w.x,w.y,w.z,Tg.getW(i))
+    }
+    if(/^(Warm black|Soft black|Dormant silver)$/.test(o.material.name)){
+       // Lift a subset of existing guide locks between their two roots.
+       // Transport both edges as a unit. Optional reorderers are allowed
+       // to scramble the strip order: leave those strands untouched.
+       const ix=g.index.array
+       let strand=0
+       for(let first=0,end=0;first<ix.length;first=end){
+          end=first+6
+          while(end<ix.length&&ix[end]===ix[end-1]&&ix[end+1]===ix[end-4])end+=6
+          strand++
+          if(end-first<24||end>ix.length)continue
+          const id=ix[first],sy=P.getY(id)
+          if(sy<1.556)continue
+          let good=true
+          for(let k=first;k<end;k+=6){
+             if(ix[k]!==ix[k+3]||ix[k+2]!==ix[k+4]||Math.abs(ix[k]-ix[k+1])!==1||Math.abs(ix[k+5]-ix[k+2])!==1){good=false;break}
+          }
+          if(!good)continue
+          const rand=(m:number)=>{const t=sin(strand*37.817+m*.612+sy*83)*35741.59;return t-Math.floor(t)}
+          const z=rand(3),tilt=rand(12)-.5
+          if(z<.612)continue
+          const dy=(.00055+.0085*((z-.612)/.388)**3)*step(sy,1.556,1.582)
+          for(let k=first+6;k<end;k+=6){
+             const x=ix[k],y=ix[k+1],t=(k-first)/(end-first)
+             const l=sin(Math.PI*t)*dy
+             p.fromBufferAttribute(dst,x).sub(a.set(0,1.538,.046)).normalize()
+             p.x+=1.18*tilt+.196*sin(t*4.8+rand(9)*6.28);p.z+=.62*tilt*sin(3*t)
+             p.multiplyScalar(l)
+             for(const j of [x,y]){
+               b.fromBufferAttribute(dst,j).add(p);dst.setXYZ(j,b.x,b.y,b.z)
+             }
+          }
+       }
+    }
+    q.setAttribute('position',dst);q.setAttribute('normal',norm)
+    if(tan)q.setAttribute('tangent',tan)
+    o.geometry=q
+ })
+}
 function skin(root:T.Object3D){
  const done=new Set()
  eachMesh(root,o=>{
@@ -354,7 +449,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
     })
     return verified
  }
- const bodyBounds=dressBounds(actor),pilotBounds=dressBounds(rower)
+ const pilotBounds=dressBounds(rower)
  let hatClearance=2
  function brim(){
    conical.updateMatrixWorld(true)
@@ -446,6 +541,8 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
     }
  }
  const patrons:ReturnType<typeof patron>[]=(ctx.config.geometry.patrons||[]).map(patron)
+ combKeeper(actor)
+ const bodyBounds=dressBounds(actor)
  // Work on the neutral mesh coordinates. The keeper's cheek and
  // beard follow his exported six expressions as a single surface.
  eachMesh(actor,o=>{
@@ -472,7 +569,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    if(eyeMaterials.has(mat))eye.material=mat=mat.clone()
    eyeMaterials.add(mat)
    const inverse=new T.Matrix4(),lids=new T.Vector2()
-   Object.defineProperty(mat.userData,'socket',{value:{inverse,lids}})
+   Object.defineProperty(mat.userData,'socket',{value:{inverse,lids,brim:role===rower}})
    eye.onBeforeRender=()=>{
      inverse.multiplyMatrices(bones.bones[index].matrixWorld,bones.boneInverses[index]).invert()
      const morph=face.morphTargetInfluences!

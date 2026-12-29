@@ -164,7 +164,7 @@ export function releaseCredits(config,font){
  let mesh=''
  if(config.basis)mesh='\n\nKTX2Loader · Three.js / Basis Universal (Binomial LLC) / ktx-parse + zstddec (Don McCurdy) / Zstandard\n'+
    ['Apache-2.0','ktx-parse','zstddec','zstd','emscripten'].map(n=>read(join(kit,'notices',n+'.txt'))).join('\n')
- if(config.decoder)mesh+='\n\nmeshoptimizer\n'+read(join(kit,'node_modules/meshoptimizer/LICENSE.md'))
+ if(config.decoder||config.style==='quay')mesh+='\n\nmeshoptimizer\n'+read(join(kit,'node_modules/meshoptimizer/LICENSE.md'))
  const items=needed(config)
  return 'Three.js r188\n'+raw+mesh+(config.cast?'\n\nMPFB 2.0.18 · bundled core assets CC0-1.0. MPFB code is not in the player.\nhttps://github.com/makehumancommunity/mpfb2/blob/d0a32e57a7f915cb2f2b95410e2117648c7bbb7e/LICENSE.md\n':'')+
   (items.length?'\n\nMaterial references / CC0-1.0\n'+items.map(x=>[x.name,x.author,x.source,x.license,x.sha256].join('   ')).join('\n')+'\nhttps://creativecommons.org/publicdomain/zero/1.0/\n':'')
@@ -241,7 +241,7 @@ export function catalog(refresh=false){
  }
  for(const v of report.npm){
   v.inWorkflowZIP=false
-  v.distributed=v.name==='three'?'bundled in web players':v.name==='meshoptimizer'?'meshopt variants only':['ktx-parse','zstddec'].includes(v.name)?'only embedded Three.js adapter components in KTX variant':false
+  v.distributed=v.name==='three'?'bundled in web players':v.name==='meshoptimizer'?'quay secondary-view mesh simplifier and optional meshopt decoder variants':['ktx-parse','zstddec'].includes(v.name)?'only embedded Three.js adapter components in KTX variant':false
   v.attribution=v.notice=v.distributed?'Preserve the upstream notices in the web credits.':'Build dependency or other-platform optional package. No runtime redistribution.'
  }
  for(const v of report.materials){

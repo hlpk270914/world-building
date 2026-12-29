@@ -342,7 +342,7 @@ function pavement(ctx:Context,canal:Reflector,field:ApronField){
  const frustum=new T.Frustum(),matrix=new T.Matrix4()
  return {
   update(high:boolean,rain:number){
-    const w=high?640:384
+    const w=ctx.config.eco?320:high?640:384
     rt.setSize(w,w*9/16)
     field.wbApronLive.value=0;field.wbApron.value=null
     // At a low viewpoint near the canal the top landing is above the
@@ -381,19 +381,28 @@ export function river(ctx:Context,field:ApronField){
  const count=15+local.length
  if(count>64)throw Error('Partition the wave field for more than 64 simultaneous sources')
  const impulses=Array.from({length:count},()=>new T.Vector4(0,0,0,0))
+ const smallWaves=water.replace(noise,noise.slice(0,noise.indexOf('float vn'))+`
+  uniform sampler2D uGrain;
+  float vn(vec2 p){return texture2D(uGrain,(p+.5)/512.).r;}
+  float fb(vec2 p){
+    mat2 r=mat2(1.73,1.15,-1.15,1.73);
+    return .54*vn(p)+.263*vn(r*p)+.132*vn(r*r*p)+.065*vn(r*r*r*p);
+  }
+ `)
  const plane=new Reflector(new T.PlaneGeometry(156,9.24),{textureWidth:1152,textureHeight:648,clipBias:.00024,multisample:0,
  shader:{name:'Canal · finite wake',uniforms:{
  tDiffuse:{value:null},textureMatrix:{value:null},color:{value:null},uSequence:{value:0},uTime:{value:0},uDay:{value:1},uRain:{value:0},uWind:{value:0},uShine:{value:0},uWet:{value:1},uWake:{value:1},
  uSun:{value:new T.Vector3()},uSolar:{value:new T.Color()},uSky:{value:new T.Color()},uPaddle:{value:paddle},uBox:{value:new T.Vector4(.312,boat.blade[1]*.5,boat.blade[2]*.5,boat.blade[3])},uBlade:{value:scull},uChine:{value:new T.Vector4()},uBoat:{value:new T.Vector3()},uBank:{value:new T.Vector3(config.geometry.bridge,0,0)},uLamp:{value:new T.Vector3()},sources:{value:impulses}},
  vertexShader:`uniform mat4 textureMatrix;varying vec4 ref;varying vec3 wp;
  void main(){wp=(modelMatrix*vec4(position,1.)).xyz;ref=textureMatrix*vec4(position,1.);gl_Position=projectionMatrix*viewMatrix*vec4(wp,1.);}`,
- fragmentShader:(ctx.gray?water.replace('max(vec3(0.),c)','vec3(.223+.087*dot(N,normalize(vec3(.3,1.,.7))))'):water).replace('sources[15]','sources['+count+']').replace('i<15;','i<'+count+';')}})
+ fragmentShader:(ctx.gray?water.replace('max(vec3(0.),c)','vec3(.223+.087*dot(N,normalize(vec3(.3,1.,.7))))'):config.eco?smallWaves:water).replace('sources[15]','sources['+count+']').replace('i<15;','i<'+count+';')}})
  plane.name='Canal';plane.rotation.x=-Math.PI/2;plane.position.set(0,0,7.817);scene.add(plane)
  // A multi-view frustum is not a six-plane camera. Preserve the
  // reflector if any view might see it.
  plane.intersectsFrustum=f=>!('planes' in f)||surface(f,-78,78,7.817-4.62,7.817+4.62,0,0)
  const apron=pavement(ctx,plane,field)
  const m=plane.material as T.ShaderMaterial,u=m.uniforms
+ if(config.eco)u.uGrain={value:ctx.textures.speck}
  // The r188 constructor deep-clones every vector in a uniform array.
  // Share the live storage explicitly, including the paddle transform.
  u.sources.value=impulses;u.uBlade.value=scull;u.uPaddle.value=paddle
@@ -464,7 +473,7 @@ export function river(ctx:Context,field:ApronField){
  return {
   tick(t:number,day:number,weather:Weather,level:string,dir:T.Vector3,solar:T.Color,sky:T.Color,lamp:T.Vector3,lit:number){
     if(quality!==level){
-     quality=level;const w=level==='high'?1152:768
+     quality=level;const w=ctx.config.eco?544:level==='high'?1152:768
      plane.getRenderTarget().setSize(w,Math.round(w*9/16))
     }
     apron.update(level==='high',weather.wet)

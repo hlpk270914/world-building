@@ -66,7 +66,7 @@ export function synchronize(ctx:Context,shoots=false){
     if(!['Bark','Willow foliage','Stone fern','Lake leaves','Rush hat','Hat welt'].includes(name))return
     const g=o.geometry,pos=g.getAttribute('position'),index=g.index
     const twig=shoots&&g.getAttribute('_twig')
-    meshes.push({name,...(twig?{twig:encode(twig.array),uv:encode(g.getAttribute('uv').array)}:{}),transform:o.matrixWorld.elements,position:encode(pos.array),index:index?encode(new Uint32Array(index.array)):null,
+    meshes.push({name,...(twig?{twig:encode(twig.array),uv:encode(g.getAttribute('uv').array)}:{}),transform:o.matrixWorld.elements,position:encode(pos.array),index:index?encode(new Uint32Array(index.array.subarray(g.drawRange.start,g.drawRange.start+Math.min(index.count,g.drawRange.count)))):null,
       colors:g.getAttribute('color')?encode(g.getAttribute('color').array):null,defaultColor:m.color.toArray()})
  })
  const background:any[]=[]

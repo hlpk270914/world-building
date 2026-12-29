@@ -71,7 +71,7 @@ export function connect(points:T.Vector3[]){
 // Use the smallest enclosing sphere of the rectangular frustum near plane,
 // plus 9 mm. Cinematography and inspection cameras do not use this constraint.
 type Leaf={start:number,end:number,box:T.Box3,influences?:Map<number,T.Box3>}
-type Patch={leaves:Leaf[],epoch:number}
+type Patch={leaves:Leaf[],epoch:number,bones?:Array<{epoch:number,transform:T.Matrix4}>}
 export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
    envelope:(g:T.BufferGeometry,vertices:number[])=>Map<number,T.Box3>){
  const caches=new WeakMap<T.Mesh,Patch>()
@@ -86,7 +86,7 @@ export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
     const h=Math.tan(camera.fov*Math.PI/360)/camera.zoom
     return camera.near*Math.hypot(1,h,h*camera.aspect)+.009
  }
- const p=new T.Vector3(),closest=p.clone(),offset=p.clone(),xform=new T.Matrix4(),bounds=new T.Box3()
+ const p=new T.Vector3(),closest=p.clone(),offset=p.clone()
  const tri=new T.Triangle(),ball=new T.Sphere(),local=new T.Sphere(),tmp=new T.Box3()
  const inv=new T.Matrix4(),v=new T.Vector3(),edge=new T.Vector3()
  let epoch=0,last='',slides=0,tests=0
@@ -116,12 +116,17 @@ export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
    }
    if(warm)return cache.leaves
    if(cache.epoch!==epoch&&o instanceof T.SkinnedMesh){
+     const bones=cache.bones??(cache.bones=[])
      for(const leaf of cache.leaves){
        leaf.box.makeEmpty()
        for(const [index,bb] of leaf.influences!){
-         xform.copy(o.bindMatrixInverse).multiply(o.skeleton.bones[index].matrixWorld)
-           .multiply(o.skeleton.boneInverses[index]).multiply(o.bindMatrix)
-         leaf.box.union(tmp.copy(bb).applyMatrix4(xform))
+         const joint=bones[index]??(bones[index]={epoch:-1,transform:new T.Matrix4()})
+         if(joint.epoch!==epoch){
+           joint.transform.copy(o.bindMatrixInverse).multiply(o.skeleton.bones[index].matrixWorld)
+              .multiply(o.skeleton.boneInverses[index]).multiply(o.bindMatrix)
+           joint.epoch=epoch
+         }
+         leaf.box.union(tmp.copy(bb).applyMatrix4(joint.transform))
        }
        leaf.box.expandByScalar(.003)
      }
@@ -132,19 +137,46 @@ export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
  // Group skin weights before first contact so an approaching head of hair
  // cannot cause a just-in-time allocation spike. Share rest data across clones.
  for(const o of parts)if(o instanceof T.SkinnedMesh&&!templates.has(o.geometry))patch(o,true)
+ // A frame may have several movement ticks and up to four slides per
+ // tick. Keep exact per-mesh boxes, including the same skinned envelopes,
+ // and reuse only within the same pose and enclosing query sphere.
+ const indexBoxes=parts.map(mesh=>({
+   mesh,box:new T.Box3(),local:new T.Box3(),world:new T.Matrix4(),ready:false
+ }))
+ const padded=new T.Sphere(),near:typeof indexBoxes=[]
+ let volumeEpoch=-1,refits=0,queries=0
+ function neighbours(eye:T.Vector3,r:number){
+   queries++
+   if(volumeEpoch===epoch&&padded.center.distanceTo(eye)+r+.000001<=padded.radius)return near
+   volumeEpoch=epoch;refits++
+   padded.center.copy(eye);padded.radius=r+.14
+   near.length=0
+   for(const item of indexBoxes){
+     const {mesh:o,box}=item
+     if(!o.visible)continue
+     if(o instanceof T.SkinnedMesh&&o.boundingSphere){
+       box.setFromCenterAndSize(o.boundingSphere.center,v.setScalar(o.boundingSphere.radius*2)).applyMatrix4(o.matrixWorld)
+       item.ready=false
+     }else{
+       const g=o.geometry
+       if(!g.boundingBox)g.computeBoundingBox()
+       if(!item.ready||!item.world.equals(o.matrixWorld)||!item.local.equals(g.boundingBox!)){
+         item.world.copy(o.matrixWorld);item.local.copy(g.boundingBox!)
+         box.copy(item.local).applyMatrix4(item.world)
+         item.ready=true
+       }
+     }
+     if(box.intersectsSphere(padded))near.push(item)
+   }
+   return near
+ }
  function overlap(eye:T.Vector3,r:number){
    let d=r*r
    ball.center.copy(eye);ball.radius=r
-   for(const o of parts){
-     if(!o.visible)continue
+   for(const {mesh:o,box} of neighbours(eye,r)){
+     if(!o.visible||!box.intersectsSphere(ball))continue
      const g=o.geometry
      const skinned=o instanceof T.SkinnedMesh
-     if(skinned&&o.boundingSphere){
-        if(!bounds.setFromCenterAndSize(o.boundingSphere.center,v.setScalar(o.boundingSphere.radius*2)).applyMatrix4(o.matrixWorld).intersectsSphere(ball))continue
-     }else{
-        if(!g.boundingBox)g.computeBoundingBox()
-        if(!bounds.copy(g.boundingBox!).applyMatrix4(o.matrixWorld).intersectsSphere(ball))continue
-     }
      let parent=o.parent
      while(parent&&parent.visible)parent=parent.parent
      if(parent)continue
@@ -210,6 +242,6 @@ export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
       }
    },
    ok(eye:T.Vector3){return !overlap(eye,radius()-.00001)},
-   info(){return {radius:radius(),last,slides,tests}}
+   info(){return {radius:radius(),last,slides,tests,refits,queries}}
  }
 }

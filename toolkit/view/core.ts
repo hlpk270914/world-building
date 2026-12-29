@@ -4,7 +4,7 @@ export type Shot=[number[],number[],number]
 export type Weather={wet:number,wind:number,drizzle:number,wear?:number}
 export type Config={title:string,subtitle:string,tag:string,style:string,seed:number,light:{sky:string,fill:string,sun:string,position:number[],power:number,ambient:number,density:number,exposure:number,fog:string,environment?:number,lunarDelayHours?:number},weather:Weather,cameras:Record<string,Shot>,tour:[string|Shot,number][],interaction:string[],output:{seconds:number,fps:number,width:number,height:number},quality:string,clock:{startHour:number,secondsPerDay:number,multiplier:number,hz:number,lock:boolean},geometry:Record<string,any>,movement:{speed:number,eye:number,maximumY?:number,bounds:number[]},[k:string]:any}
 export type Context={freeLook?:boolean,liveSeed:number,scene:T.Scene,cam:T.PerspectiveCamera,renderer:T.WebGLRenderer,world:T.Group,config:Config,random:()=>number,gray:boolean,hemi:T.HemisphereLight,sun:T.DirectionalLight,lod:boolean,skipBatch:boolean,skipCascades:boolean,actor?:any,motion?:any,story:any,gradient?:{field:Float32Array,metadata:any},textures:Record<string,T.Texture>,hours:number,showcase:boolean}
-export type Fx={primeDepth?:()=>boolean,onFree?:()=>void,clear?:(p:T.Vector3)=>boolean,contacts?:(t?:number[])=>any,tick:(time:number,active:boolean,weather:Weather,quality:string,hour:number,delta:number)=>void,dispose:()=>void,describe?:()=>any,corridor?:(a:T.Vector3,b:T.Vector3)=>T.Vector3[],move?:(from:T.Vector3,to:T.Vector3)=>void,extraBytes?:()=>number,prepare?:()=>Promise<void>,jump?:(time:number,hour:number)=>void}
+export type Fx={afterFrame?:()=>void,primeDepth?:(surface?:T.WebGLRenderTarget|null)=>boolean,onFree?:()=>void,clear?:(p:T.Vector3)=>boolean,contacts?:(t?:number[])=>any,tick:(time:number,active:boolean,weather:Weather,quality:string,hour:number,delta:number)=>void,dispose:()=>void,describe?:()=>any,corridor?:(a:T.Vector3,b:T.Vector3)=>T.Vector3[],move?:(from:T.Vector3,to:T.Vector3)=>void,extraBytes?:()=>number,prepare?:()=>Promise<void>,jump?:(time:number,hour:number)=>void}
 export function seed(n:number){return ()=>{n=(n+0x6D2B79F5)|0;let u=Math.imul(n^(n>>>15),1|n);u^=u+Math.imul(u^(u>>>7),61|u);return ((u^(u>>>14))>>>0)/4294967296}}
 export function eachMesh(group:T.Object3D,fn:(o:T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>)=>void){
   group.traverse(o=>{if(o instanceof T.Mesh&&!Array.isArray(o.material))fn(o)})
@@ -168,7 +168,9 @@ export function release(scene:T.Scene,renderer:T.WebGLRenderer){
   const store=new Set<T.Texture|T.BufferGeometry|T.Material>()
   scene.traverse(o=>{
     if(o instanceof T.DirectionalLight||o instanceof T.PointLight||o instanceof T.SpotLight)o.shadow.dispose()
-    if('geometry' in o&&o.geometry instanceof T.BufferGeometry)store.add(o.geometry)
+    // BatchedMesh owns its geometry as well as its matrix/indirect tables.
+    if(o instanceof T.BatchedMesh)o.dispose()
+    else if('geometry' in o&&o.geometry instanceof T.BufferGeometry)store.add(o.geometry)
     if(o.customDepthMaterial)store.add(o.customDepthMaterial)
     if(o.customDistanceMaterial)store.add(o.customDistanceMaterial)
     if(!('material' in o))return

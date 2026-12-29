@@ -11,13 +11,103 @@ export function contact(ctx:Context){
  const depth=new T.DepthTexture(1,1,T.UnsignedIntType)
  depth.minFilter=depth.magFilter=T.NearestFilter
  const prepass=new T.WebGLRenderTarget(1,1,{depthTexture:depth,magFilter:T.NearestFilter,minFilter:T.NearestFilter})
- const term=new T.WebGLRenderTarget(1,1,{depthBuffer:false,format:T.RGFormat,type:T.HalfFloatType,minFilter:T.LinearFilter,magFilter:T.LinearFilter})
+ const eco=!!ctx.config.eco
+ const term=new T.WebGLRenderTarget(1,1,{depthBuffer:false,count:eco?2:1,format:eco?T.RGBAFormat:T.RGFormat,type:T.HalfFloatType,minFilter:T.LinearFilter,magFilter:T.LinearFilter})
  const ortho=new T.OrthographicCamera(-1,1,1,-1,0,1)
  const plane=new T.PlaneGeometry(2,2)
  const sh=new T.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:{uDepth:{value:depth},uLayers:{value:5},uClip:{value:new T.Vector2(cam.near,cam.far)},uF:{value:new T.Vector2()},uTexel:{value:new T.Vector2()}},
   vertexShader:`varying vec2 uvp;void main(){uvp=uv;gl_Position=vec4(position.xy,0.,1.);}`,
   fragmentShader:`
     varying vec2 uvp;uniform highp sampler2D uDepth;uniform int uLayers;uniform vec2 uClip,uF,uTexel;
+    ${eco?`
+   layout(location=1) out highp vec4 lowFrequency;
+   uniform mat4 fromEye;
+   uniform sampler2D wbFixed;
+   uniform highp sampler3D wbField;
+   uniform vec3 wbPend[7],groundLight,skyLight,wbCell,wbLo,wbHi;
+   uniform vec4 wbSlice;
+   uniform float wbDay,watts[7],skyPower;
+   vec4 harmonic(vec3 c,float layer){
+     vec2 pos=vec2(c.x,(c.y+layer)*.25);
+     vec4 a=textureLod(wbField,vec3(pos,(c.z+wbSlice.x)/wbSlice.w),0.);
+     if(wbSlice.z==0.)return a;
+     vec4 b=textureLod(wbField,vec3(pos,(c.z+wbSlice.y)/wbSlice.w),0.);
+     return mix(a,b,wbSlice.z);
+   }
+         float cutout(vec3 receiver,vec3 ray){
+           float dz=-1.24-receiver.z;
+           if(dz*(dz-ray.z)>=0.)return 1.;
+           vec2 p=receiver.xy+ray.xy*(dz/ray.z);
+           float service=(1.-smoothstep(1.63,1.74,abs(p.x)))*smoothstep(1.773,1.836,p.y)*(1.-smoothstep(3.261,3.32,p.y));
+           float door=max(1.-smoothstep(.629,.739,abs(p.x+3.043)),1.-smoothstep(.633,.768,abs(p.x-3.227)));
+           return max(service,door*(1.-smoothstep(3.26,3.367,p.y))*smoothstep(.91,1.03,p.y));
+         }
+         float lampGate(vec3 r,float invRadius,int row){
+           vec3 a=abs(r);
+           float z;
+           vec2 uv;
+           float face;
+           if(a.x>=max(a.y,a.z)){
+              face=r.x>=0.?0.:1.;z=a.x;uv=vec2(sign(r.x)*r.z,r.y);
+           }else if(a.y>=a.z){
+              face=r.y>=0.?2.:3.;z=a.y;uv=vec2(-r.x,-sign(r.y)*r.z);
+           }else{
+              face=r.z>=0.?4.:5.;z=a.z;uv=vec2(-sign(r.z)*r.x,r.y);
+           }
+           uv=(vec2(face,float(row))+.5+uv*(.5/1.164)/max(z,.001))/vec2(6.,7.);
+           float d=1./invRadius;
+           vec2 mean=textureLod(wbFixed,uv,1.48).zw;
+           float q=-exp(-2.13*(d-2.23-.007-d*.003));
+           float var=max(mean.y-mean.x*mean.x,.0007*q*q);
+           float err=max(0.,q-mean.x);
+           float lit=var/(var+err*err);
+           return mix(.116,1.,lit)*(1.-.606*smoothstep(.514,.943,abs(r.y)*invRadius));
+         }
+
+   vec4 fillLight(vec3 P,vec3 N){
+        float eave=(1.-smoothstep(6.18,7.85,abs(P.x)))*(1.-smoothstep(3.74,4.307,P.y))*(1.-smoothstep(1.092,2.06,P.z));
+        float reach=smoothstep(-1.38,-.984,P.z);
+        float portal=clamp((3.51-P.y)/max(.23,1.304-P.z),0.,1.45)*.482;
+        float canopy=1.-eave*mix(.263,.91,wbDay)*(.948-.73*portal);
+        vec3 coords=clamp((P+.112*N-wbLo)/(wbHi-wbLo),0.,1.);
+        vec4 bounceLow=harmonic((coords*(wbCell-1.)+.5)/wbCell,0.);
+        float vis=mix(.202,.992,bounceLow.a)*canopy*mix(.69,1.,smoothstep(-2.68,-1.14,P.z));
+        float moon=.083+.917*wbDay;
+        vec3 ambientLow=3.14159265*bounceLow.rgb*mix(.725,1.,wbDay)*sqrt(canopy);
+        float riverLow=reach*eave*moon;
+        // Account for a side opening and a high window without assuming
+        // a constant blue skylight several metres inside the tea house.
+        float interior=(1.-smoothstep(-2.68,-1.14,P.z))*(1.-smoothstep(6.18,7.85,abs(P.x)))*
+                   (1.-smoothstep(3.6,4.23,P.y))*smoothstep(-4.941,-4.717,P.z);
+        if(interior>.0001&&wbDay>.0001){
+          vec3 west=vec3(-3.066,2.146,-1.24)-P,east=vec3(3.23,2.146,-1.24)-P,bar=vec3(.0,2.463,-1.24)-P;
+          vec3 inv=inversesqrt(vec3(dot(west,west),dot(east,east),dot(bar,bar))+vec3(1.093,1.093,1.661));
+          vec3 normalLight=max(vec3(.0),vec3(dot(west,N),dot(east,N),dot(bar,N))*inv);
+          vec3 solid=vec3(3.058,3.058,3.646)*west.z*inv*inv*inv;
+          ambientLow+=interior*wbDay*(vec3(.779,.862,1.016)*dot(normalLight,solid)+vec3(.613,.539,.417)*dot(solid,vec3(.193,.193,.167)));
+        }
+        ambientLow+=vec3(.311,.409,.529)*riverLow*max(0.,dot(N,vec3(-.44,.017,.882))+.22);
+
+      float fixedPower=0.;
+      for(int j=0;j<7;j++){
+         vec3 v=wbPend[j]-P;
+         float nl=dot(N,v);
+         float r2=dot(v,v);
+         if(nl<=0.||r2>=4.38*4.38)continue;
+         float u=r2/(4.38*4.38);
+         float ir=inversesqrt(max(.0001,r2));
+         float mask=cutout(P,v)*lampGate(-v,ir,j);
+         float f=1.-u*u;
+         fixedPower+=watts[j]*nl*ir*mask*f*f*r2/((r2+.068)*max(.01,pow(r2,.89)));
+      }
+      vec3 hemi=mix(groundLight,skyLight,clamp(.5+.5*N.y,0.,1.));
+      // Diffuse sky contains low frequencies only. Keep high-frequency
+      // normal-map and environment reflections per visible fragment.
+      ambientLow+=(hemi+skyPower*vec3(.647,.752,.876)*(.73+.24*N.y))*vis;
+      ambientLow+=vec3(1.,.463,.145)*fixedPower;
+      return vec4(ambientLow,vis);
+   }
+`:''}
     vec3 positionAt(vec2 uv){
      float z=textureLod(uDepth,uv,0.).x;
      float d=uClip.x*uClip.y/(uClip.y*(1.-z)+z*uClip.x);
@@ -30,6 +120,7 @@ export function contact(ctx:Context){
     void main(){
       vec2 uv=uvp;
       vec3 pos=positionAt(uv);float z=-pos.z;
+      ${eco?'lowFrequency=vec4(0.);':''}
       if(z>27.){gl_FragColor=vec4(1.,z,0.,1.);return;}
       vec3 dx=partial(uv,pos,vec2(uTexel.x,0.)),dy=partial(uv,pos,vec2(0.,uTexel.y));
       vec3 g=cross(dx,dy);
@@ -43,7 +134,7 @@ export function contact(ctx:Context){
       vec2 axis=vec2(cos(phase),sin(phase));
       float sum=0.;
       float bias=.00047+.000102*z+.049*pix;
-      for(int slice=0;slice<8;slice++){
+      for(int slice=0;slice<${ctx.config.eco?4:8};slice++){
          float horizon=0.;
          float nearTerm=0.;
          float spacing=max(pix*1.08,.0028);
@@ -64,22 +155,38 @@ export function contact(ctx:Context){
          }
          sum+=.38*nearTerm+.62*horizon;
          k=fract(k+.61803399);
-         axis=mat2(.70710678,.70710678,-.70710678,.70710678)*axis;
+         axis=${ctx.config.eco?'vec2(-axis.y,axis.x)':'mat2(.70710678,.70710678,-.70710678,.70710678)*axis'};
       }
-      float ao=clamp(1.-sum*.209,.086,1.);
+      float ao=clamp(1.-sum*${ctx.config.eco?'.418':'.209'},.086,1.);
+      ${eco?'lowFrequency=fillLight((fromEye*vec4(pos,1.)).xyz,mat3(fromEye)*n);':''}
       gl_FragColor=vec4(ao,z,0.,1.);
     }`})
  const quad=new T.Mesh(plane,sh);quad.frustumCulled=false
  const canvasSize=new T.Vector2()
- const uniforms={wbOcclusion:{value:term.texture},wbSize:{value:canvasSize},wbTexel:{value:new T.Vector2()}}
+ const watts=new Float32Array(7)
+ const extra={fromEye:{value:cam.matrixWorld},skyLight:{value:new T.Color()},groundLight:{value:new T.Color()},skyPower:{value:0},watts:{value:watts}}
+ let powered:T.PointLight[]=[]
+ function connect(u:Record<string,T.IUniform>,fixed:T.Texture|null,lamps:T.PointLight[]){
+    if(!eco)return
+    powered=lamps
+    Object.assign(sh.uniforms,extra,{wbFixed:{value:fixed}})
+    for(const k of ['wbField','wbLo','wbHi','wbCell','wbSlice','wbPend','wbDay'])sh.uniforms[k]=u[k]
+ }
+ const uniforms={wbOcclusion:{value:term.texture},wbWash:{value:term.textures[1]??null},wbSize:{value:canvasSize},wbTexel:{value:new T.Vector2()}}
  function include(o:T.Object3D){
    if(o instanceof T.Mesh&&o.material?.isMeshStandardMaterial&&!o.material.transparent&&o.material.name!=='Hair'&&!o.material.name?.startsWith('Eye'))o.layers.enable(layer)
  }
  scene.traverse(include)
  function render(high:boolean){
+   if(eco){
+     for(let i=0;i<powered.length;i++)watts[i]=powered[i].intensity
+     extra.skyLight.value.copy(ctx.hemi.color).multiplyScalar(ctx.hemi.intensity)
+     extra.groundLight.value.copy(ctx.hemi.groundColor).multiplyScalar(ctx.hemi.intensity)
+     extra.skyPower.value=scene.environmentIntensity
+   }
    renderer.getDrawingBufferSize(canvasSize)
-   sh.uniforms.uLayers.value=high?5:4
-   const resolution=high?.75:.5
+   sh.uniforms.uLayers.value=ctx.config.eco?3:high?5:4
+   const resolution=ctx.config.eco?.3125:high?.75:.5
    const w=Math.ceil(canvasSize.x*resolution),h=Math.ceil(canvasSize.y*resolution)
    if(prepass.width!==w||prepass.height!==h){prepass.setSize(w,h);term.setSize(w,h)}
    uniforms.wbTexel.value.set(1/w,1/h);sh.uniforms.uTexel.value.copy(uniforms.wbTexel.value)
@@ -96,7 +203,7 @@ export function contact(ctx:Context){
     renderer.shadowMap.autoUpdate=auto;renderer.shadowMap.needsUpdate=needs;cam.layers.mask=mask
    }
  }
- return {render,include,uniforms,bytes:()=>12*prepass.width*prepass.height,dispose(){material.dispose();sh.dispose();term.dispose();prepass.dispose();depth.dispose();plane.dispose()}}
+ return {connect,render,include,uniforms,material,bytes:()=>(eco?24:12)*prepass.width*prepass.height,dispose(){material.dispose();sh.dispose();term.dispose();prepass.dispose();depth.dispose();plane.dispose()}}
 }
 export const ambientCode=`
  uniform sampler2D wbFootings;
