@@ -613,6 +613,36 @@ function overlap({objects:o,sample},times,clip){
  const fingerFaces=Object.fromEntries(groups.flatMap(g=>g.list.map(p=>[p.key,p.keep.length])))
  return {neck:stand.report,mouth:oral?.report||null,lap:{faces,poses:times.length,unit:'pelvis mm',...results},digits:{triangles:fingerFaces,poses:times.length,unit:'world mm',issues:digits,clearance:grip.result(),anchors:base.result()}}
 }
+
+// Run the same digit-only test as the full garment pass, before baking
+// imagery. A rest pose must be sampled before moving the skeleton. Never
+// use the quick grid to approve the whole motion.
+export async function inspectDigits(file,clip,quick=false){
+ const hz=quick?6:60
+ assert(clip.seconds>0&&clip.seconds<=120&&Number.isInteger(clip.seconds*hz))
+ const {source,objects,sample}=await loadGeometry(file)
+ const groups=digitGroups(objects.Face_and_hands)
+ const triangles=Object.fromEntries(groups.flatMap(g=>g.list.map(p=>[p.key,p.keep.length])))
+ const stats={},events=[]
+ const times=[null,...Array.from({length:clip.seconds*hz+1},(_,i)=>i/hz)]
+ for(let t of times){
+    if(t!==null)sample(t)
+    const strikes={}
+    digitTest(groups,t,strikes)
+    if(!Object.keys(strikes).length)continue
+    const counts={}
+    for(let [id,r] of Object.entries(strikes)){
+       let x=stats[id]??={frames:0,pairs:0,first:r.first,peak:r.peak}
+       x.frames++;x.pairs+=r.pairs
+       if(r.peak.pairs>x.peak.pairs)x.peak=r.peak
+       counts[id]=r.pairs
+    }
+    events.push({t,counts})
+ }
+ return {source,quick,hz,seconds:clip.seconds,frames:times.length-1,rest:true,
+  triangles,stats,events,method:'Dominant bones on all three corners. Excludes webs and shared boundaries. Tests different fingers of each hand, not contact with cloth, props or the opposite hand. Issues attributed to the earlier finger in thumb-to-pinky order. Includes rest and both endpoints.'}
+}
+
 export async function measureGarment(file,clip,rate=clip.fps,stage){
  assert(Number.isInteger(rate)&&rate%clip.fps===0&&rate>=clip.fps&&rate<=120&&clip.seconds>0&&clip.seconds<=120)
  const data=await loadGeometry(file)

@@ -18,10 +18,12 @@ export function projectPose(c,t){
 // Locate isolated colour excursions on the original frame before any
 // chroma subsampling. Never replace a pixel or infer quality from a count.
 // Four direct neighbours, three channel pairs. Ignore the one-pixel border.
-export function isolatedChroma(raw,width,height){
+export function isolatedChroma(raw,width,height,prev=null,next=null){
  assert(Number.isSafeInteger(width)&&width>0&&Number.isSafeInteger(height)&&height>0,'image extent')
  const channels=raw.length/(width*height)
  assert((channels===3||channels===4)&&raw instanceof Uint8Array,'expected packed RGB or RGBA')
+ if(prev!==null||next!==null)assert(prev instanceof Uint8Array&&next instanceof Uint8Array&&prev.length===raw.length&&next.length===raw.length,'invalid temporal neighbours')
+ let brisk=0,reversed=0,triplet=0,disjoint=0,peak=0,sample=null
  let count=0,strongest=0,sites=[],reversals=0,example=null
  const stride=width*channels
  for(let y=1;y<height-1;y++){
@@ -44,6 +46,26 @@ export function isolatedChroma(raw,width,height){
    }
    if(gap<128)continue
    count++
+   if(prev&&next){
+      const p=j+pair,t=j+(pair+1)%3
+      const side=raw[p]-raw[t],a=prev[p]-prev[t],b=next[p]-next[t]
+      const dist=Math.max(Math.min(a,b)-side,side-Math.max(a,b))
+      if(dist>=128){
+         brisk++
+         if((side<0&&Math.min(a,b)>0)||(side>0&&Math.max(a,b)<0))reversed++
+         if(Math.abs(a-b)<=36)triplet++
+         let value=dist
+         for(let buf of [prev,next])for(let dx of [-channels,0,channels])for(let dy of [-stride,0,stride]){
+           const k=dx+dy
+           value=Math.min(value,Math.abs(side-(buf[p+k]-buf[t+k])))
+         }
+         if(value>=88)disjoint++
+         if(value>peak){
+           peak=value
+           sample={x,y,pair:['R-G','G-B','B-R'][pair],before:a,centre:side,after:b,minNeighbourGap:value}
+         }
+      }
+   }
    if(reverseGap){
      reversals++
      if(!example||reverseGap>example.gap)example={x,y,rgb:[r,g,b],pair:['R-G','G-B','B-R'][reversePair],gap:reverseGap}
@@ -56,7 +78,49 @@ export function isolatedChroma(raw,width,height){
    }
   }
  }
- return {count,strongest,sites,reversals,example}
+ const spatial={count,strongest,sites,reversals,example}
+ if(prev!==null)spatial.temporal={brisk,reversed,triplet,disjoint,peak,sample}
+ return spatial
+}
+
+
+// Revisit every flagged interior frame, even on resume. Check the
+// strongest spatial channel pair per pixel in a rolling RGB triplet.
+// A 3x3 comparison can explain movement by one pixel, not object motion.
+// Never filter a frame and never treat zero alarms as visual approval.
+async function checkTriplets(d,candidates,width,height,total){
+ const loaded=new Map()
+ let decoded=0
+ async function get(i){
+   if(loaded.has(i))return loaded.get(i)
+   const {data,info}=await sharp(frame(d,i),{ignoreIcc:true}).removeAlpha().raw().toBuffer({resolveWithObject:true})
+   assert(info.width===width&&info.height===height&&info.channels===3,'unexpected frame size')
+   loaded.set(i,data);decoded++
+   return data
+ }
+ const result={rule:'For each spatial candidate use its strongest signed channel pair. Brisk = >=128 beyond the same-pixel range of both adjacent frames. Reversed = both adjacent signs opposite. Triplet = adjacent values within 36. Disjoint = gap >=88 to every pixel in both adjacent 3x3 patches. All subsets require brisk. Diagnostic only.',
+   interiorFrames:Math.max(0,total-2),checkedFrames:0,checkedSites:0,edgeFrameSites:0,
+   brisk:0,reversed:0,triplet:0,disjoint:0,examples:[],affected:[]}
+ for(const i of [...candidates.keys()].sort((a,b)=>a-b)){
+   if(i===0||i===total-1){result.edgeFrameSites+=candidates.get(i);continue}
+   for(const k of loaded.keys())if(k<i-1)loaded.delete(k)
+   const before=await get(i-1),centre=await get(i),after=await get(i+1)
+   const {count,temporal:v}=isolatedChroma(centre,width,height,before,after)
+   assert.equal(count,candidates.get(i),'different spatial mask after PNG readback')
+   result.checkedFrames++
+   result.checkedSites+=count
+   for(const k of ['brisk','reversed','triplet','disjoint'])result[k]+=v[k]
+   if(v.brisk){
+     result.affected.push({frame:i,brisk:v.brisk,reversed:v.reversed,triplet:v.triplet,disjoint:v.disjoint})
+     if(v.sample){
+        result.examples.push({frame:i,...v.sample})
+        result.examples.sort((a,b)=>b.minNeighbourGap-a.minNeighbourGap)
+        if(result.examples.length>24)result.examples.pop()
+     }
+   }
+ }
+ result.decodedFrames=decoded
+ return result
 }
 
 async function inspectFrame(png){
@@ -117,7 +181,7 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
    }
  }
  let reused=0,rendered=0,repair=[],info,warned=false
- const badPages=[],batches=[]
+ const badPages=[],batches=[],candidates=new Map()
  const analysis={rule:'absolute centre difference >=88 in the same channel pair, signed gap >=128 beyond the range of all four orthogonal neighbours, excluding image border. Reversal means all four neighbours have the opposite sign in an affected pair. Diagnostic only.',checked:0,frames:0,count:0,reversals:0,peaks:[],firstReversals:[]}
  function accept(i,key){
    const {hour,cam}=key.pose
@@ -126,6 +190,7 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
    assert(v&&Number.isSafeInteger(v.reversals)&&Number.isSafeInteger(v.count),'missing pre-encode analysis')
    analysis.checked++
    if(v.count){
+     candidates.set(i,v.count)
      analysis.frames++
      analysis.count+=v.count
      analysis.reversals+=v.reversals
@@ -237,6 +302,8 @@ async function sequence(j,h,d,{frames,width,height,fps,skip=1,interrupt=0,reserv
  }
  json(part,state)
  assert.equal(analysis.checked,frames)
+ analysis.temporal=await checkTriplets(d,candidates,width,height,frames)
+ assert.equal(analysis.temporal.checkedSites+analysis.temporal.edgeFrameSites,analysis.count)
  analysis.firstReversals.sort((a,b)=>a.frame-b.frame)
  return {poses,times,rendered,reused,repair,info,storage,analysis,badPages,manifestChanged,frameHash:sig(state.pages)}
 }

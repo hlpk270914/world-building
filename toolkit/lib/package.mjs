@@ -10,12 +10,12 @@ const files={
  blender:'host/sitecustomize.py bake_actor.py fitting.py hangers.py keeper.py motion.py portable.py reference.py relief.py stage.py surfaces.py tangent.py transfer.py',
  build:'metadata.lock.json host.lock.json check-host.ps1 cpu-codecs.sh cpu-textures.ps1 runtime.lock.json',
  notices:'Apache-2.0.txt ktx-parse.txt zstddec.txt zstd.txt emscripten.txt',
- lib:'audit.mjs basis-wrapper.mjs benchmark.mjs book.mjs browser.mjs build.mjs checks.mjs clean.mjs connections.mjs controls.mjs garment.mjs git.mjs kit-release.mjs gltf.mjs guard.mjs job.mjs lettering.mjs lining.mjs movie.mjs package.mjs project.mjs release.mjs review.mjs sequence.mjs uastc.mjs variants.mjs',
+ lib:'audit.mjs basis-wrapper.mjs benchmark.mjs book.mjs browser.mjs build.mjs cells.mjs checks.mjs clean.mjs connections.mjs controls.mjs garment.mjs git.mjs kit-release.mjs gltf.mjs guard.mjs job.mjs lettering.mjs lining.mjs movie.mjs package.mjs pacing.mjs profiling.mjs project.mjs release.mjs response.mjs review.mjs sequence.mjs uastc.mjs variants.mjs',
  presets:'blank.json blank.py keeper.json lamp.json lamp.md lamp.py quay.json quay.md quay.py rain.json rain.md rain.py relay.json relay.md relay.py',
- manual:'archive.html production.html quality.html sources.html style.css references.json',
+ manual:'archive.html production.html quality.html realtime.html sources.html style.css references.json',
  private:'askpass.ps1 bind.ps1 prune.ps1 record-limit.ps1 with-key.ps1',
- templates:'PROJECT.md story.json sequence.json',
- view:'audio.ts blank.ts cast.ts contact.ts core.ts craft.ts foley.mjs garden.ts lake.ts lamp.ts lanes.mjs nav.ts play.ts player.html prints.ts program.mjs quay.ts rain.ts ref.ts relay.ts river.ts stroke.mjs sun.ts tailor.ts valley.ts world.d.ts'
+ templates:'PROJECT.md story.json sequence.json player-ui.mjs',
+ view:'audio.ts blank.ts cast.ts contact.ts core.ts craft.ts elbow.mjs foley.mjs garden.ts lake.ts lamp.ts lanes.mjs nav.ts play.ts player.html prints.ts program.mjs quay.ts rain.ts ref.ts relay.ts river.ts stroke.mjs sun.ts tailor.ts valley.ts world.d.ts'
 }
 export function publicKit(){
  const paths=new Map()

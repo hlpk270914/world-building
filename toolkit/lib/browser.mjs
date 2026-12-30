@@ -18,13 +18,14 @@ export async function serve(directory,base='/'){
  await new Promise((resolve,reject)=>{listener.once('error',reject);listener.listen(0,'127.0.0.1',resolve)})
  return {url:'http://127.0.0.1:'+listener.address().port+base,close:()=>{listener.close();listener.closeAllConnections()}}
 }
-export async function launch(dir,fn,{headed=false,defaultGPU=false}={}){
+export async function launch(dir,fn,{headed=false,defaultGPU=false,uncapped=false}={}){
  const temp=mkdir(join(dir,'browser'))
  const env=toolEnvironment(temp),keys=['TMP','TEMP','TMPDIR'],old=keys.map(k=>process.env[k])
  for(const k of keys)process.env[k]=temp
  let browser
  try{
-  const args=['--enable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check',...(defaultGPU?[]:['--force_high_performance_gpu','--force-high-performance-gpu','--use-angle=d3d11']),'--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--disable-background-timer-throttling']
+  // Opt in only on a standalone timing route. Leave playback and Windows settings alone.
+  const args=[...(uncapped?['--disable-frame-rate-limit','--disable-gpu-vsync']:[]),'--enable-gpu','--disable-background-networking','--no-first-run','--no-default-browser-check',...(defaultGPU?[]:['--force_high_performance_gpu','--force-high-performance-gpu','--use-angle=d3d11']),'--disable-backgrounding-occluded-windows','--disable-renderer-backgrounding','--disable-background-timer-throttling']
   browser=await chromium.launch({env,headless:!headed,args,chromiumSandbox:true,executablePath:executable('chromium'),downloadsPath:temp,artifactsDir:temp,timeout:50000})
   const actual=browser.version(),expected=obj(join(kit,'tools.lock.json')).chromium.version.split('-')[0]
   assert.equal(actual,expected,'unexpected browser version')

@@ -1,3 +1,4 @@
+import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import {corridor,protectLens} from './nav'
 import {garden} from './garden'
 import {silkPrint,splitBamboo,teaLabel,paperCoordinates} from './craft'
@@ -5,7 +6,7 @@ import * as T from 'three'
 import {eachMesh,canvasMap,batch,seed} from './core'
 import type {Context,Fx} from './core'
 import {river,animateBoat} from './river'
-import {lighting} from './sun'
+import {lighting,queuePortrait} from './sun'
 import {contact,footings} from './contact'
 import {cast} from './cast'
 import {pilotStation} from './tailor'
@@ -231,13 +232,103 @@ function combedIndex(g:T.BufferGeometry,tolerance:number){
  if(!strands||span.length>=ix.count*.93)return
  return {low:new Uint32Array(span),error:Math.sqrt(worst),strands}
 }
-function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
+// PCF writes nearest depth. No colour blending, including on alpha-tested
+// casters. Group their *submissions* by depth program while retaining the
+// original drawables, per-light frustum tests, layers and material hooks.
+// The camera, point cube and both sun cascades still traverse the same pose.
+function shadowList(ctx:Context){
+ const {renderer,scene}=ctx,map=renderer.shadowMap,submit=map.render
+ if(T.REVISION!=='188'||map.type!==T.PCFShadowMap)return
+ const list=new T.Scene(),entries=list.children
+ // A map-type switch invalidates non-casters as well.
+ list.traverse=scene.traverse.bind(scene)
+ const buckets:T.Object3D[][]=[]
+ const ids=new Map<string,T.Object3D[]>()
+ const lookup:T.Object3D[][]=[]
+ const fallback:T.Object3D[]=[];buckets.push(fallback)
+ function caster(o:T.Object3D){
+    if(!o.visible)return
+    // Keep a caster with children as an intact subtree. The stock
+    // traversal then draws its descendants once, in authored order.
+    if(!o.castShadow||!(o instanceof T.Mesh||o instanceof T.Line||o instanceof T.Points)){
+       for(let i=0;i<o.children.length;i++)caster(o.children[i])
+       return
+    }
+    let bin=lookup[o.id]
+    if(!bin){
+       const g=o.geometry,m=Array.isArray(o.material)?o.material[0]:o.material
+       if(!m){fallback.push(o);return}
+       const key=[o instanceof T.SkinnedMesh,o instanceof T.InstancedMesh,o instanceof T.BatchedMesh,
+         g.morphAttributes.position?.length||0,!!g.morphAttributes.normal,!!g.morphAttributes.color,
+         m.shadowSide??'d'+m.side,!!g.attributes.tangent,
+         m.alphaTest||m.alphaToCoverage||m.displacementMap?m.id:'',o.customDistanceMaterial?.id,o.customDepthMaterial?.id].join('/')
+       bin=ids.get(key)!
+       if(!bin){bin=[];ids.set(key,bin);buckets.push(bin)}
+       lookup[o.id]=bin
+    }
+    bin.push(o)
+ }
+ const warmup=new T.Scene()
+ warmup.matrixWorldAutoUpdate=false
+ map.render=function(lights,root,camera){
+    if(root===warmup)root=scene
+    if(root!==scene||!lights.length||(!map.autoUpdate&&!map.needsUpdate)||map.type!==T.PCFShadowMap)
+       return submit.call(this,lights,root,camera)
+    caster(scene)
+    let at=0
+    for(const bucket of buckets){
+       for(let i=0;i<bucket.length;i++)entries[at++]=bucket[i]
+       bucket.length=0
+    }
+    entries.length=at
+    return submit.call(this,lights,list,camera)
+ }
+ // Borrow the real cameras and lights for a shadow-only pass. Traversal
+ // of the light list happens in Three's normal render state, with the
+ // original contacts, skin matrices and caster list, before colour.
+ return {prime(){
+    try{
+       scene.traverseVisible(o=>{if(o instanceof T.Light)warmup.children.push(o)})
+       renderer.render(warmup,ctx.cam)
+    }finally{warmup.children.length=0}
+ },dispose(){
+    map.render=submit;entries.length=buckets.length=lookup.length=0;ids.clear()
+ }}
+}
+// Keep the loading cover and the browser event loop live during mesh
+// reduction. Take snapshots in traversal order, and yield only between
+// complete records. No draw sees partly assembled index ranges.
+function loadingSlices(){
+ let deadline=performance.now()+140
+ return ()=>{
+    if(performance.now()<deadline)return
+    return new Promise<void>(ready=>setTimeout(()=>{
+       deadline=performance.now()+140;ready()
+    },0))
+ }
+}
+async function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
+ const reuseShadow=shadowList(ctx)
  const {cam,renderer,scene}=ctx
+ // This recipe binds immutable UV transforms on its surface maps.
+ // Keep the original matrices and only skip the repeated trigonometry on
+ // each material switch. Exclude animated water, point sprites and videos.
+ const fixedUV=new Set<T.Texture>()
+ scene.traverse(o=>{
+    if(!(o instanceof T.Mesh)||Array.isArray(o.material)||!(o.material instanceof T.MeshStandardMaterial))return
+    const m=o.material
+    for(const t of [m.map,m.normalMap,m.roughnessMap,m.metalnessMap,m.alphaMap,m.aoMap,m.bumpMap,m.emissiveMap]){
+       if(!t||!t.matrixAutoUpdate||t.isRenderTargetTexture||t instanceof T.VideoTexture||t.userData.animatedUV)continue
+       t.updateMatrix();t.matrixAutoUpdate=false;fixedUV.add(t)
+    }
+ })
  const ranges=new Map<T.BufferGeometry,{count:number,first:number,error:number}>()
  const processed=new Set<T.BufferGeometry>()
  let original=0,lod=0,worst=0,locks=0,hairSource=0,hairReduced=0
  scene.updateMatrixWorld()
- scene.traverse(o=>{
+ const next=loadingSlices(),parts:T.Object3D[]=[]
+ scene.traverse(o=>parts.push(o))
+ function selectRange(o:T.Object3D){
    if(!(o instanceof T.Mesh)||o instanceof T.BatchedMesh||o instanceof T.InstancedMesh||!o.layers.isEnabled(0))return
    const g=o.geometry as T.BufferGeometry
    if(processed.has(g))return
@@ -258,17 +349,56 @@ function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
    combined.set(ix.array);combined.set(q.low,first)
    g.setIndex(new T.BufferAttribute(combined,1));g.setDrawRange(0,first)
    ranges.set(g,{count,first,error:comb?0:q.error});worst=Math.max(worst,q.error*scale);original+=first/3;lod+=count/3
- })
+ }
+ for(const o of parts){
+   selectRange(o)
+   const wait=next();if(wait)await wait
+ }
  const draw=renderer.renderBufferDirect
  // Mirrors have a separate camera-space light array in Three. Preserve the
  // engine's program and uniform bindings per view rather than rewiring each
  // physical material on every crossing. Inherit the live material so that
  // pose-dependent maps, colour, exposure and fine surface uniforms stay live.
  const views=new Map<T.Material,Map<number,T.Material>>()
- function viewFor(m:T.Material,id:number){
+ function viewFor(m:T.Material,id:number,plain=false){
    let bank=views.get(m)
    if(!bank)views.set(m,bank=new Map())
    let v=bank.get(id)
+   // Keep one ordinary material layout per shader class. The surface
+   // textures, colours, transforms and callback closures remain shared.
+   // Do not rewrap per-face slots or an extended material hierarchy.
+   const shape=Object.getPrototypeOf(m)
+   if(plain&&(m instanceof T.MeshDepthMaterial||m instanceof T.MeshDistanceMaterial)){
+      if(!v||v.version!==m.version){
+         if(!v){
+            v=m instanceof T.MeshDepthMaterial?new T.MeshDepthMaterial():new T.MeshDistanceMaterial()
+            bank.set(id,v)
+         }
+         // This bucket contains only opaque, undeformed PCF material
+         // states. The source may change on each cube face. Keep its
+         // current winding and never inherit a colour texture.
+         const uuid=v.uuid
+         Object.assign(v,m,{uuid,map:null,alphaMap:null,_listeners:(v as any)._listeners})
+      }
+      v.side=m.side;v.visible=m.visible
+      return v
+   }
+   if((id===1||id>=32)&&(shape===T.MeshStandardMaterial.prototype||shape===T.MeshPhysicalMaterial.prototype)){
+     const from=m as T.MeshStandardMaterial
+     if(!v||v.version!==from.version){
+       if(!v){
+          v=shape===T.MeshPhysicalMaterial.prototype?new T.MeshPhysicalMaterial():new T.MeshStandardMaterial()
+          bank.set(id,v)
+       }
+       const uuid=v.uuid
+       Object.assign(v,from,{uuid,_listeners:(v as any)._listeners})
+     }
+     const view=v as T.MeshStandardMaterial
+     view.emissiveIntensity=from.emissiveIntensity
+     view.opacity=from.opacity;view.roughness=from.roughness;view.metalness=from.metalness
+     view.side=from.side;view.envMapIntensity=from.envMapIntensity
+     return v
+   }
    if(!v){
      const stamp=new T.Material()
      v=Object.create(m,{
@@ -296,10 +426,20 @@ function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
    return slot
  }
  function select(camera:T.Camera,m:T.Material,o:T.Object3D,g:T.BufferGeometry){
+    // A material shared by rig variants must not alternate between
+    // morph channel counts on every draw. The layer, light version and
+    // pose are still live. The solver leaves the source indices intact.
+    const targets=g.morphAttributes.position?.length||0
+    const signature=targets*4+Number(!!g.morphAttributes.normal)+2*Number(!!g.morphAttributes.color)
     if(m instanceof T.MeshDepthMaterial||m instanceof T.MeshDistanceMaterial){
        const style=Number(o instanceof T.SkinnedMesh)+2*Number(o instanceof T.InstancedMesh)+4*Number(o instanceof T.BatchedMesh)
-       const key=16+style+8*m.side+32*Number(!!m.map)+64*Number(!!m.alphaMap)+128*Number(m.alphaTest>0)+256*Number(!!g.attributes.tangent)
-       const v=viewFor(m,key)
+       // An opaque shadow has no alpha rejection and writes only
+       // depth. Keep texture bindings for cutouts, glass masks and any
+       // custom depth program, including the multi-draw cells.
+       const plain=camera!==cam&&m!==ambient&&!m.alphaTest&&!m.alphaHash&&!m.alphaToCoverage&&
+         !m.displacementMap&&!m.clippingPlanes&&!('wireframe' in m&&m.wireframe)&&!o.customDepthMaterial&&!o.customDistanceMaterial
+       const key=16+style+8*m.side+(plain?512:32*Number(!!m.map)+64*Number(!!m.alphaMap)+128*Number(m.alphaTest>0))+256*Number(!!g.attributes.tangent)+1024*signature
+       const v=viewFor(m,key,plain)
        if(m instanceof T.MeshDistanceMaterial){
          const metadata=renderer.properties
          ;(metadata.get(v) as any).light=(metadata.get(m) as any).light
@@ -308,9 +448,213 @@ function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
     }
     if(!(m instanceof T.MeshStandardMaterial))return m
     if(m.transparent&&!m.forceSinglePass&&m.side!==T.DoubleSide&&(m.name==='glass'||m.name==='Hair'))return twoSided(m,Number(camera!==cam))
+    if(signature!==0)return viewFor(m,32+signature*2+Number(camera!==cam))
     if(camera===cam)return m
     return viewFor(m,1)
  }
+ // Retain one visible range per static cell. Only the colour submission
+ // changes. Visibility, picking, shadow geometry and the original ID pass
+ // continue to refer to the separate, full-resolution meshes.
+ function colourCells(){
+   if(T.REVISION!=='188'||!('worldCells' in renderer)||!renderer.extensions.has('WEBGL_multi_draw')||ctx.config.colourCells===false)return
+   const world=ctx.world,unit=new T.Matrix4()
+   if(!world.matrixWorld.equals(unit))return
+   type Patch=T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>
+   const families=new Map<string,Patch[]>()
+   for(const o of world.children){
+     if(!(o instanceof T.Mesh)||o instanceof T.SkinnedMesh||o instanceof T.InstancedMesh||o instanceof T.BatchedMesh||
+        !o.visible||!o.userData.earlyExact||!o.name.startsWith('batch ')||!o.matrixWorld.equals(unit)||o.castShadow||
+        o.layers.mask!==1||!o.frustumCulled||o.children.length||o.userData.dynamic||o.animations.length)continue
+     const m=o.material,g=o.geometry as T.BufferGeometry
+     if(!(m instanceof T.MeshStandardMaterial)||m.transparent||m.alphaTest||m.alphaHash||m.polygonOffset||!g.index||
+        g.groups.length||g.drawRange.start||Object.keys(g.morphAttributes).length)continue
+     const attributes=Object.entries(g.attributes)
+     if(attributes.some(([,v])=>!(v instanceof T.BufferAttribute)||v.normalized||!(v.array instanceof Float32Array)))continue
+     const layout=attributes.map(([k,v])=>k+v.itemSize).sort()
+     const key=[m.id,o.receiveShadow,o.renderOrder,...layout].join('/')
+     let parts=families.get(key)
+     if(!parts)families.set(key,parts=[])
+     parts.push(o as Patch)
+   }
+   let meshes=0,surfaces=0,submitted=0
+   const fr=new T.Frustum(),pv=new T.Matrix4()
+   for(const parts of families.values()){
+     if(parts.length<3)continue
+     const mat=parts[0].material
+     const merged=mergeGeometries(parts.map(o=>o.geometry),false)
+     if(!merged||!merged.index)throw Error('Cannot assemble colour cells')
+     const starts=new Int32Array(parts.length),counts=new Int32Array(parts.length)
+     const queue={starts,counts,count:0}
+     const pack=Object.assign(new T.Mesh(merged,mat),{worldCells:queue})
+     pack.receiveShadow=parts[0].receiveShadow
+     pack.name='Cells '+mat.name
+     pack.renderOrder=parts[0].renderOrder
+     pack.userData.colourCells=true;pack.matrixAutoUpdate=false
+     let vertex=0,element=0
+     const records=parts.map(o=>{
+       const g=o.geometry,index=element,offset=vertex,low=ranges.get(g)
+       const main=low?low.first:g.index!.count
+       if(low&&low.first+low.count!==g.index!.count)throw Error('Colour cell range')
+       vertex+=g.getAttribute('position').count
+       element+=g.index!.count
+       return {o,index,main,low,offset}
+     })
+     if(vertex!==merged.getAttribute('position').count||element!==merged.index.count)throw Error('Cell topology changed')
+     merged.computeBoundingBox();merged.computeBoundingSphere()
+     const bytes=merged.index.array.BYTES_PER_ELEMENT
+     // The colour buffer stores both original and secondary ranges.
+     // Preserve the original per-cell bounds and select by camera as in
+     // the single-draw path. A reflection may project during the main view.
+     pack.intersectsFrustum=f=>{
+       for(const {o} of records)if(o.visible&&o.intersectsFrustum(f))return true
+       return false
+     }
+     pack.onBeforeRender=(_r,_s,camera)=>{
+        fr.setFromProjectionMatrix(pv.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse))
+        const reduced=ctx.config.secondary&&camera!==cam
+        let at=0
+        for(let h=0;h<records.length;h++){
+           const {o,index,main,low}=records[h]
+           if(!o.visible||!o.intersectsFrustum(fr))continue
+           const use=reduced&&low
+           starts[at]=(index+(use?low!.first:0))*bytes
+           counts[at++]=use?low!.count:main
+        }
+        queue.count=at
+     }
+     for(const {o,offset,main} of records){
+        // The lens still reads each original local index buffer. Share
+        // the immutable position/UV/normal streams with the GPU batch.
+        const g=o.geometry
+        for(const [k,a]of Object.entries(g.attributes)){
+           const dst=pack.geometry.getAttribute(k).array
+           const first=offset*a.itemSize
+           g.setAttribute(k,new T.BufferAttribute(dst.subarray(first,first+a.itemSize*a.count),a.itemSize,false))
+        }
+        o.userData.colourSource=true
+        o.layers.disable(0)
+        meshes++;submitted+=main/3
+     }
+     world.add(pack);surfaces++
+   }
+   return {surfaces,meshes,submitted}
+ }
+ const joined=colourCells()
+ // Keep transparent sorting and per-surface visibility. Each fixed
+ // pane contributes its back interface and then its front interface.
+ // The reversed index range carries flipped normals, matching the two
+ // standard passes. Only adjacent items in the actual view are batched.
+ function glazing(){
+   const world=ctx.world,limit=96
+   if(T.REVISION!=='188'||!('worldCells' in renderer)||!renderer.extensions.has('WEBGL_multi_draw')||
+      !world.matrixWorld.equals(new T.Matrix4())||ctx.config.paneCells===false)return
+   type WindowPart=T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>
+   const parts:WindowPart[]=[]
+   const translation=new T.Matrix4()
+   for(const obj of world.children){
+     if(!(obj instanceof T.Mesh)||obj instanceof T.SkinnedMesh||obj instanceof T.InstancedMesh||
+        obj instanceof T.BatchedMesh||obj.castShadow||!obj.receiveShadow||obj.userData.dynamic||
+        obj.animations.length||obj.children.length||!/^Glass\d*$/.test(obj.name))continue
+     const m=obj.material as T.MeshStandardMaterial,g=obj.geometry as T.BufferGeometry
+     if(!(m instanceof T.MeshStandardMaterial)||m.name!=='glass'||!m.transparent||m.depthWrite||
+        m.alphaTest||m.side!==T.DoubleSide||m.forceSinglePass||m.wireframe||m.displacementMap||
+        !g.index||g.groups.length||g.drawRange.start||Object.keys(g.morphAttributes).length||
+        ranges.has(g)||!g.attributes.normal||!g.attributes.position)continue
+     const e=obj.matrixWorld.elements
+     if(!obj.matrixWorld.equals(translation.makeTranslation(e[12],e[13],e[14])))continue
+     if(parts.length&&parts[0].material!==m)continue
+     if(parts.length<limit)parts.push(obj as WindowPart)
+   }
+   if(parts.length<3)return
+   const original=parts[0].material,count=parts.length
+   const packSize=parts.reduce((n,o)=>n+o.geometry.attributes.position.count*2,0)
+   const pane=new T.BufferGeometry()
+   const total=parts.reduce((n,o)=>n+o.geometry.index!.count*2,0)
+   const ids:number[]=[],arr=new Float32Array(packSize*4)
+   for(const [name,a] of Object.entries(parts[0].geometry.attributes)){
+     for(const {geometry} of parts){
+       const value=geometry.getAttribute(name)
+       if(!value||a.itemSize!==value.itemSize||a.itemSize>4)return
+     }
+     pane.setAttribute(name,new T.BufferAttribute(new Float32Array(packSize*a.itemSize),a.itemSize))
+   }
+   const records=new Map<T.Object3D,{first:number,size:number,matrix:T.Matrix4}>()
+   let offset=0
+   for(const [i,o] of parts.entries()){
+      const g=o.geometry,a=g.getAttribute('position'),indices=g.index!,size=indices.count
+      const tr=o.matrixWorld.elements
+      records.set(o,{first:ids.length,size:size*2,matrix:o.matrixWorld.clone()})
+      for(const back of [true,false]){
+        for(const [name,dst] of Object.entries(pane.attributes)){
+           const src=g.getAttribute(name)
+           for(let j=0;j<a.count;j++)for(let c=0;c<src.itemSize;c++){
+             const raw=src.getComponent(j,c)
+             const v=name==='position'?raw+tr[12+c]:name==='normal'&&back?-raw:raw
+             dst.setComponent(j+offset,c,v)
+           }
+        }
+        for(let j=0;j<a.count;j++){
+          const w=(offset+j)*4
+          arr[w]=a.getX(j);arr[w+1]=a.getY(j);arr[w+2]=a.getZ(j);arr[w+3]=i
+        }
+        for(let j=0;j<size;j+=3)ids.push(indices.getX(j)+offset,indices.getX(j+(back?2:1))+offset,indices.getX(j+(back?1:2))+offset)
+        offset+=a.count
+      }
+   }
+   if(ids.length!==total||offset!==packSize)throw Error('Window index range')
+   pane.setIndex(ids);pane.setAttribute('_wbPane',new T.BufferAttribute(arr,4))
+   const eyes=new Float32Array(count*3)
+   const glass=viewFor(original,12) as T.MeshStandardMaterial
+   glass.forceSinglePass=true;glass.side=T.FrontSide
+   glass.customProgramCacheKey=()=>original.customProgramCacheKey()+'/pair/'+count
+   glass.onBeforeCompile=(code,r)=>{
+      original.onBeforeCompile.call(glass,code,r)
+      const project='#include <project_vertex>'
+      if(!code.vertexShader.includes(project)||!code.vertexShader.includes('wbLocal=position;'))throw Error('Window vertex contract')
+      code.uniforms.wbEyePane={value:eyes}
+      // The baking process preserves local coordinates for the
+      // condensation. Match the original CPU camera translations
+      // to retain precision for millimetre-scale glass edges.
+      code.vertexShader='attribute vec4 _wbPane; uniform vec3 wbEyePane['+count+'];\n'+code.vertexShader
+        .replace('wbLocal=position;','wbLocal=_wbPane.xyz;')
+        .replace(project,`
+          mat4 glassView=modelViewMatrix;
+          glassView[3]=vec4(wbEyePane[int(_wbPane.w)],1.);
+          vec4 mvPosition=glassView*vec4(_wbPane.xyz,1.);
+          gl_Position=projectionMatrix*mvPosition;
+        `)
+   }
+   const starts=new Int32Array(count),counts=new Int32Array(count)
+   const queue={starts,counts,count:0},width=pane.index!.array.BYTES_PER_ELEMENT
+   const pack=Object.assign(new T.Mesh(pane,glass),{worldCells:queue})
+   pack.name='Window interfaces';pack.receiveShadow=true
+   // Compile the paired shader alongside the scene, never enqueue it independently.
+   pack.userData.colourCells=true;pack.visible=false;pack.layers.disableAll();world.add(pack)
+   const mv=new T.Matrix4()
+   const collect=(items:any[],first:number,eye:T.Camera)=>{
+      let n=0
+      for(let j=first;j<items.length&&n<count;j++){
+         const {object:o,material,geometry,group}=items[j]
+         const p=records.get(o)
+         if(!p||material!==original||geometry!==o.geometry||group||!o.layers.test(eye.layers)||!o.matrixWorld.equals(p.matrix))break
+         starts[n]=p.first*width;counts[n++]=p.size
+      }
+      if(n<2)return
+      for(let i=0;i<count;i++){
+         const e=mv.multiplyMatrices(eye.matrixWorldInverse,parts[i].matrixWorld).elements
+         eyes[3*i]=e[12];eyes[3*i+1]=e[13];eyes[3*i+2]=e[14]
+      }
+      queue.count=n
+      return pack
+   }
+   for(const o of parts)Object.assign(o,{worldPanes:collect})
+   return {count,total,dispose(){
+     for(const o of parts)Reflect.deleteProperty(o,'worldPanes')
+     pack.removeFromParent();pane.dispose()
+   }}
+ }
+ const windows=glazing()
+
  const eyeSpace=new T.Sphere()
  function atDistance(mesh:T.Object3D,g:T.BufferGeometry,error:number){
    // No higher than one nominal pixel of projected simplification error
@@ -335,9 +679,9 @@ function secondaryViews(ctx:Context,ambient:T.MeshDepthMaterial){
     g.setDrawRange(range.first,range.count)
     try{return draw.call(this,camera,root,g,m,o,group)}finally{g.setDrawRange(0,range.first)}
  }
- return {info:{original,lod,worst,meshes:ranges.size,locks,hairSource,hairReduced},dispose(){renderer.renderBufferDirect=draw;ranges.clear();for(const bank of views.values())for(const m of bank.values())m.dispose();views.clear();faces.clear()}}
+ return {prime:reuseShadow?.prime,info:{original,lod,worst,joined,panes:windows?.count,meshes:ranges.size,locks,hairSource,hairReduced},dispose(){windows?.dispose();reuseShadow?.dispose();for(const t of fixedUV)t.matrixAutoUpdate=true;fixedUV.clear();renderer.renderBufferDirect=draw;ranges.clear();for(const bank of views.values())for(const m of bank.values())m.dispose();views.clear();faces.clear()}}
 }
-function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMaterial){
+async function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMaterial){
  const {world,scene}=ctx
  const layer=29
  const lights:T.LightShadow[]=[],points:T.PointLight[]=[]
@@ -356,7 +700,9 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMate
  const unit=new T.Matrix4()
  let saved=0
  world.updateWorldMatrix(true,true)
- eachMesh(world,o=>{
+ const next=loadingSlices(),items:T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>[]=[]
+ eachMesh(world,o=>items.push(o))
+ function includeCaster(o:typeof items[number]){
    if(!o.castShadow||o instanceof T.InstancedMesh||o instanceof T.SkinnedMesh||o.morphTargetInfluences||!o.layers.isEnabled(0))return
    for(let u:T.Object3D|null=o;u&&u!==scene;u=u.parent)
      if(u.userData.dynamic||u.animations.length||excluded.has(u)||!u.visible||u instanceof T.Bone)return
@@ -402,7 +748,11 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMate
       emit(cell,a,i);emit(cell,b,j);emit(cell,c,h)
    }
    affected.push(o);casters++;vertices+=pos.count;triangles+=count/3
- })
+ }
+ for(const o of items){
+   includeCaster(o)
+   const wait=next();if(wait)await wait
+ }
  if(!casters)return null
  const pre=new T.Scene(),depthMaterials=new Map<T.Side,T.MeshDepthMaterial>()
  pre.matrixWorldAutoUpdate=false
@@ -430,9 +780,13 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMate
    const earlyLayer=26
    const cohorts=new Map<number,{side:T.Side,exact:boolean,cells:T.BufferGeometry[]}>()
    const batches:T.BatchedMesh[]=[]
-   const depthBins=()=>{
+   const depthBins=async()=>{
      for(const {side,exact,cells} of cohorts.values()){
-       const scaled=cells.map(g=>depthLevel(g,!!ctx.config.hasReduced))
+       const scaled:(T.BufferGeometry|undefined)[]=[]
+       for(const g of cells){
+         scaled.push(depthLevel(g,!!ctx.config.hasReduced))
+         const wait=next();if(wait)await wait
+       }
        const all=cells.concat(scaled.filter((g):g is T.BufferGeometry=>!!g))
        const count=all.reduce((sum,g)=>sum+g.getAttribute('position').count,0)
        const elements=all.reduce((sum,g)=>sum+g.index!.count,0)
@@ -477,16 +831,17 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMate
  function prime(surface:T.WebGLRenderTarget|null=null){
     if(depthFaces===0||renderer.getRenderTarget()!==surface)return false
     const active=renderer.shadowMap.enabled
-    const mask=cam.layers.mask,bg=scene.background,matrices=scene.matrixWorldAutoUpdate
+    const mask=cam.layers.mask
     try{
        renderer.shadowMap.enabled=false
        if(multi){
           // The opaque ranges are static with identity world matrices.
-          cam.layers.set(earlyLayer);scene.background=null;scene.matrixWorldAutoUpdate=false
-          renderer.render(scene,cam)
+          // Keep the depth-only render state separate from the lit scene.
+          cam.layers.set(earlyLayer)
+          renderer.render(group,cam)
        }else renderer.render(pre,cam)
     }finally{
-       cam.layers.mask=mask;scene.background=bg;scene.matrixWorldAutoUpdate=matrices
+       cam.layers.mask=mask
        renderer.shadowMap.enabled=active
     }
     return true
@@ -495,6 +850,7 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMate
  const colours=new Map<T.Side,T.MeshBasicMaterial>()
  let submitted=0
  for(const block of blocks.values()){
+   const wait=next();if(wait)await wait
    const geom=new T.BufferGeometry()
    const compact=compactDepth(block.v,block.tri)
    saved+=block.v.length/3-compact.count
@@ -543,7 +899,7 @@ function depthCells(ctx:Context,excluded:Set<T.Object3D>,ambient:T.MeshDepthMate
    }
    group.add(shell);submitted+=geom.index!.count/3
  }
- if(multi)depthBins()
+ if(multi)await depthBins()
  if(submitted!==triangles)throw Error('opaque shadow topology changed')
  for(const original of affected)original.castShadow=false
  scene.add(group)
@@ -752,6 +1108,42 @@ function prepare(ctx:Context){
      o.material=new T.MeshStandardMaterial({map,roughness:v?.794:.48,bumpMap:relief,bumpScale:v?.0002:.0028});return
    }
    const shaft=((/^Porch post(?:\.\d+)?$/.test(id)&&n==='beam')||!!o.userData.filletStations)&&!!m.map&&!!o.geometry.getAttribute('uv')
+   if((n==='celadon'||n==='china')&&!o.geometry.getAttribute('_wbPorcelain')){
+      // Retain the local wheel chart across batching. Non-cup ceramics
+      // carry the same attribute, with a zero radius. Units are metres.
+      const g=o.geometry,pos=g.getAttribute('position')
+      const wheel=new T.BufferAttribute(new Float32Array(pos.count*4),4)
+      if(/^Teacup(?:\.\d+)?$/.test(id)){
+         if(!g.boundingBox)g.computeBoundingBox()
+         const b=g.boundingBox!,r=Math.max(.001,(b.max.x-b.min.x+b.max.z-b.min.z)*.25)
+         const x=.5*(b.min.x+b.max.x),z=.5*(b.min.z+b.max.z)
+         for(let i=0;i<pos.count;i++)wheel.setXYZW(i,pos.getX(i)-x,pos.getY(i)-b.min.y,pos.getZ(i)-z,r)
+      }
+      g.setAttribute('_wbPorcelain',wheel)
+   }
+   if(n==='copper'&&!o.geometry.getAttribute('_wbTool')){
+     const g=o.geometry,p=g.getAttribute('position')
+     const trace=new T.BufferAttribute(new Float32Array(p.count*4),4)
+     const hand=/^Bronze bail(?:\.\d+)?$/.test(id)
+     const plate=/^Escutcheon(?:\.\d+)?$/.test(id)
+     if(hand||plate){
+        if(!g.boundingBox)g.computeBoundingBox()
+        const box=g.boundingBox!,center=box.getCenter(new T.Vector3())
+        // Neutral coordinates measured on the 9.2 mm circular bar. The
+        // two quarter turns have a 28 mm radius and an 85 mm straight.
+        for(let j=0;j<p.count;j++){
+           const x=p.getX(j)-center.x,y=p.getY(j)-center.y,z=p.getZ(j)
+           if(plate){trace.setXYZW(j,x,y,z-center.z,2);continue}
+           const u=Math.abs(y)-.0425,v=z-box.max.z+.0092+.028
+           const capped=Math.max(0,u)
+           const bend=Math.atan2(capped,Math.max(v,0))
+           const along=Math.min(Math.abs(y),.0425)+.028*bend+Math.max(-v,0)
+           const cast=u<=0?v-.028:Math.hypot(capped,Math.max(0,v))-.028
+           trace.setXYZW(j,x,Math.sign(y)*along,cast,1)
+        }
+     }
+     g.setAttribute('_wbTool',trace)
+   }
    const caddy=/^(Tea caddy|Tea cork|Tea lid|Lid lip|Caddy shoe)(?:\.\d+)?$/.test(id)&&/^(ink|lacquer|pottery|earthenware)$/.test(n)
    if(done.has(m)){if(shaft)roundPost(o,m);if(caddy)storage(o,m,id);return}
    done.add(m)
@@ -996,6 +1388,7 @@ function fixedVisibility(ctx:Context,lamps:T.PointLight[]){
  }
 }
 
+decorate.queuePortrait=queuePortrait
 export function decorate(ctx:Context):Fx{
  const {scene,config,world,gray}=ctx
  const get=(name:string)=>{const o=world.getObjectByName(name);if(!o)throw Error('assembly '+name);return o as T.Group}
@@ -1108,9 +1501,9 @@ export function decorate(ctx:Context):Fx{
  const env=lighting(ctx,{uniforms:{...occlusion.uniforms,wbFixed:{value:shadows?.tex??null}}})
  occlusion.connect(env.uniforms,shadows?.tex??null,warm)
  env.install(scene)
- let aux:ReturnType<typeof secondaryViews>|undefined
+ let aux:Awaited<ReturnType<typeof secondaryViews>>|undefined
  const buildDepth=()=>ctx.skipBatch||gray?null:depthCells(ctx,new Set([left,right,ferry,scull,lamp,get('TeaBowl'),...gates,get('EastPanel'),get('WestPanel')]),occlusion.material)
- let depth:ReturnType<typeof depthCells>=null
+ let depth:Awaited<ReturnType<typeof depthCells>>=null
  const water=river(ctx,env.uniforms)
  orderSurfaces(ctx)
  const clear=(x:number,z:number)=>!walls.some(([xa,xb,za,zb])=>x>xa-.143&&x<xb+.143&&z>za-.143&&z<zb+.143)
@@ -1144,10 +1537,11 @@ export function decorate(ctx:Context):Fx{
     if(reducer.supported&&!ctx.skipBatch&&!gray){
       try{await reducer.ready;config.hasReduced=true}catch{config.hasReduced=false}
     }
-    depth=buildDepth()
-    if(config.hasReduced)aux=secondaryViews(ctx,occlusion.material)
+    depth=await buildDepth()
+    if(config.hasReduced)aux=await secondaryViews(ctx,occlusion.material)
     orderSurfaces(ctx)
   },
+  primeLighting:()=>aux?.prime?.(),
   primeDepth:(surface?:T.WebGLRenderTarget|null)=>depth?.prime(surface)??false,
   tick(t,active,w,quality,h,dt){
    if(ctx.showcase&&Math.abs(t-lastTime)>.12||lastTime<0)angle=active?1:0
@@ -1175,10 +1569,16 @@ export function decorate(ctx:Context):Fx{
    glow.position.copy(lamp.position);glow.position.y+=.186
    origin.copy(glow.position)
    const e=env.uniforms
+   e.wbHull.value.copy(ferry.matrixWorld).invert()
    e.wbCup.value.copy(vessel.position);e.wbHead.value.setFromMatrixPosition(head.matrixWorld)
-   warm.forEach((v,i)=>e.wbPend.value[i].copy(v.position))
-   e.wbPads.value=actors.pads;e.wbLap.value=actors.lapPoints
-   e.wbFootL.value.copy(actors.feet[0]);e.wbFootR.value.copy(actors.feet[1]);e.wbToes.value=actors.toes;e.wbLamp.value.copy(glow.position)
+   // A single flatten per pose feeds every material, including mirrors.
+   // Update the shared arrays in place after all constraints are solved.
+   for(let i=0;i<warm.length;i++)warm[i].position.toArray(e.wbPend.value,3*i)
+   for(let i=0;i<actors.pads.length;i++)actors.pads[i].toArray(e.wbPads.value,3*i)
+   for(let i=0;i<actors.lapPoints.length;i++)actors.lapPoints[i].toArray(e.wbLap.value,4*i)
+   for(let i=0;i<actors.phalanx.length;i++)actors.phalanx[i].toArray(e.wbLeft.value,4*i)
+   for(let i=0;i<actors.toes.length;i++)actors.toes[i].toArray(e.wbToes.value,3*i)
+   e.wbFootL.value.copy(actors.feet[0]);e.wbFootR.value.copy(actors.feet[1]);e.wbLamp.value.copy(glow.position)
    glow.intensity=gray?0:(.184+live*.556)*(1+.025*Math.sin(t*11.2)+.012*Math.sin(t*24.1))
    const spill=live*(.446+.534*observation.warm)+.026
    warm.forEach((l,i)=>{

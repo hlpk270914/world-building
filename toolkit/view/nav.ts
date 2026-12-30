@@ -70,7 +70,7 @@ export function connect(points:T.Vector3[]){
 // without boxing off a whole bay to hide a moving shutter or a seated person.
 // Use the smallest enclosing sphere of the rectangular frustum near plane,
 // plus 9 mm. Cinematography and inspection cameras do not use this constraint.
-type Leaf={start:number,end:number,box:T.Box3,influences?:Map<number,T.Box3>}
+type Leaf={start:number,end:number,box:T.Box3,influences?:Map<number,T.Box3>&{refit?:(b:T.Box3)=>void}}
 type Patch={leaves:Leaf[],epoch:number,bones?:Array<{epoch:number,transform:T.Matrix4}>}
 export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
    envelope:(g:T.BufferGeometry,vertices:number[])=>Map<number,T.Box3>){
@@ -128,6 +128,7 @@ export function protectLens(camera:T.PerspectiveCamera,roots:T.Object3D[],
          }
          leaf.box.union(tmp.copy(bb).applyMatrix4(joint.transform))
        }
+       leaf.influences!.refit?.(leaf.box)
        leaf.box.expandByScalar(.003)
      }
      cache.epoch=epoch

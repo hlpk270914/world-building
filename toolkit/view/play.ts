@@ -17,8 +17,17 @@ const press=(id:string,v:boolean)=>{const s=String(v);if(by(id).getAttribute('ar
 const button=(id:string,f:()=>void)=>{by(id).onclick=()=>{f();by(id).blur()}}
 const mod=(v:number,m:number)=>((v%m)+m)%m
 const binary=(v:string)=>pageBytes(v).buffer as ArrayBuffer
+// Only buffers created by this loader are handed here. Detach them
+// when their last consumer has finished. Older engines can reclaim
+// them normally. No request to the browser to run a garbage collection.
+function releaseScratch(data:ArrayBuffer){
+ const b=data as ArrayBuffer & {transfer?:(length?:number)=>ArrayBuffer}
+ if(typeof b.transfer==='function'&&b.byteLength)b.transfer(0)
+}
 async function expand(encoded:string){
- const d=new Blob([binary(encoded)]).stream().pipeThrough(new DecompressionStream('gzip'))
+ const packed=binary(encoded),source=new Blob([packed])
+ releaseScratch(packed)
+ const d=source.stream().pipeThrough(new DecompressionStream('gzip'))
  return new Response(d).arrayBuffer()
 }
 async function modelData(encoded:string){
@@ -26,11 +35,45 @@ async function modelData(encoded:string){
  lanes(new Uint8Array(data),true)
  return data
 }
+async function parseLocal(loader:GLTFLoader,encoded:string){
+ const binary=await modelData(encoded)
+ try{
+    const parsed=await loader.parseAsync(binary,'')
+    // Three r188 reads standard, non-compressed GLB bufferViews via
+    // ArrayBuffer.slice. Drop its private second copy of the BIN chunk
+    // after all scenes and clips have been resolved. Keep every view.
+    if(T.REVISION==='188'&&__CANDIDATE__==='world'){
+       const parser=parsed.parser as any
+       const body=parser.extensions?.KHR_binary_glTF?.body
+       const simple=parser.json.buffers?.length===1&&!parser.json.buffers[0].uri&&
+         !parser.json.extensionsUsed?.some((k:string)=>/buffer|meshopt|draco/i.test(k))
+       if(simple&&body instanceof ArrayBuffer&&body!==binary)releaseScratch(body)
+    }
+    // Retain the scene and clips only. Holding onto the parser also
+    // retains upload tables, sparse source streams and image buffers.
+    return {scene:parsed.scene,animations:parsed.animations}
+ }finally{releaseScratch(binary)}
+}
+async function unpackMotion(encoded:string){
+ const data=await expand(encoded)
+ try{return JSON.parse(new TextDecoder().decode(data))}
+ finally{releaseScratch(data)}
+}
+async function unpackField(encoded:string,states:number){
+ const data=await expand(encoded)
+ try{return new Float32Array(lightingLanes(new Uint8Array(data),states,true).buffer)}
+ finally{releaseScratch(data)}
+}
 const q=new URLSearchParams(location.hash.slice(1))
 const test=q.has('review'),gray=q.has('gray')
-const fatal=(e:any)=>{window.__failure=e?.message||String(e);by('loading').hidden=false;by('steps').hidden=true;by('reading').hidden=true;label('status','无法打开场景 · '+window.__failure);console.error(e)}
+const fatal=(e:any)=>{stopClock();window.__failure=e?.message||String(e);by('loading').hidden=false;by('steps').hidden=true;by('reading').hidden=true;label('status','无法打开场景 · '+window.__failure);console.error(e)}
 window.addEventListener('unhandledrejection',e=>fatal(e.reason))
 window.addEventListener('error',e=>fatal(e.error||e.message))
+let elapsed:(()=>void)|undefined,clockId:number|undefined
+function stopClock(){
+ if(clockId!==undefined)window.clearInterval(clockId)
+ clockId=undefined;elapsed=undefined
+}
 async function boot(){
  const timing:Record<string,number>={}
  const milestones:Record<string,[number,string]>={
@@ -42,7 +85,8 @@ async function boot(){
    if(!(stage in milestones)||window.__failure)return
    const [index,description]=milestones[stage]
    label('status',index+' / 6　'+description)
-   label('reading',index===5?'首次编译较慢 · 请保持窗口打开':'在本机加载 · 初次打开请稍候')
+   if(elapsed)elapsed()
+   else label('reading',index===5?'首次编译较慢 · 请保持窗口打开':'在本机加载 · 初次打开请稍候')
    for(const [n,item] of Array.from(by('steps').children).entries())item.className=n<index-1?'met':n===index-1?'now':''
  }
  mark('document')
@@ -82,6 +126,22 @@ async function boot(){
  const renderer=new T.WebGLRenderer({antialias:!eco,alpha:false,powerPreference:'high-performance',preserveDrawingBuffer:false})
  const gl=renderer.getContext(),debug=gl.getExtension('WEBGL_debug_renderer_info'),gpu=debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)
  if(!(gl instanceof WebGL2RenderingContext))throw Error('需要 WebGL 2')
+ const device=String(gpu)
+ const hardware=device.match(/(?:GeForce )?RTX [0-9]+(?: Ti)?|GTX [0-9]+|Radeon [^,(]+|Intel(?:\(R\))? (?:UHD|Iris)[^,(]*/i)?.[0]??device.slice(0,56)
+ const slow=/SwiftShader|llvmpipe|WARP|Microsoft Basic Render/i.test(device)
+ const integrated=/Intel.*(?:UHD|Iris)/i.test(device)
+ if(quay){
+    // Elapsed from navigation, including file parsing. The compiler
+    // does not report a reliable linear percentage. Query no GPU state
+    // while the programs are pending, and retire the timer on failure.
+    const tier=eco?'低档':config.quality==='high'?'最高':'中档'
+    const adapter=slow?'软件渲染':integrated?'核显':hardware.replace(/^GeForce /,'').slice(0,19)
+    elapsed=()=>{
+       if(!window.__failure)label('reading',adapter+' · '+tier+' · 已用 '+Math.floor(performance.now()/1000)+' 秒')
+    }
+    elapsed()
+    clockId=window.setInterval(elapsed,1000)
+ }
  const canvas=renderer.domElement
  canvas.setAttribute('aria-label',config.title+' · 可漫游三维场景')
  by('stage').append(canvas)
@@ -113,7 +173,7 @@ async function boot(){
         worker.detectSupport(renderer)
         loader.setKTX2Loader(worker)
      }
-     const model=await loader.parseAsync(await modelData(pkg.world),'')
+     const model=await parseLocal(loader,pkg.world)
      if(__USE_KTX__){
        const maps=new Set<T.CompressedTexture>()
        model.scene.traverse(o=>{
@@ -127,13 +187,9 @@ async function boot(){
    }catch(e){
       if(!pkg.fallback)throw e
       decoding.fallback=true;decoding.reason=String(e).slice(0,240)
-      return new GLTFLoader().parseAsync(await modelData(pkg.fallback),'')
+      return parseLocal(new GLTFLoader(),pkg.fallback)
    }finally{worker?.dispose()}
  }
- const [model,actor,font]=await Promise.all([loadMesh(),pkg.actor?modelData(pkg.actor).then(data=>new GLTFLoader().parseAsync(data,'')):Promise.resolve(undefined),typeReady])
- delete pkg.world;delete pkg.actor;delete pkg.fallback
- mark('gltf')
- const world=model.scene
  const c=config.light
  const hemi=new T.HemisphereLight(c.sky,c.fill,c.ambient)
  const sun=new T.DirectionalLight(c.sun,c.power)
@@ -145,33 +201,63 @@ async function boot(){
  sun.shadow.bias=-.00017;sun.shadow.normalBias=.012;sun.shadow.radius=2.1
  if(c.density&&!gray&&!test)scene.fog=new T.FogExp2(c.fog,c.density)
  scene.background=new T.Color(gray?'#adadad':c.sky)
- scene.add(world,cam,hemi,sun,sun.target)
  const textures:Record<string,T.Texture>={}
- if(pkg.sky&&!gray){
-  const hd=new HDRLoader().parse(await expand(pkg.sky))
-  const hdr=new T.DataTexture(hd.data,hd.width,hd.height,T.RGBAFormat,hd.type)
-  hdr.flipY=true;hdr.minFilter=hdr.magFilter=T.LinearFilter;hdr.colorSpace=T.LinearSRGBColorSpace
-  hdr.mapping=T.EquirectangularReflectionMapping;hdr.needsUpdate=true;textures.hdr=hdr
-  const env=new T.PMREMGenerator(renderer)
-  const rt=env.fromEquirectangular(hdr);env.dispose()
-  scene.environment=rt.texture;scene.environmentIntensity=c.environment??.42
-  textures.environment=rt.texture
-  delete pkg.sky
- }else if(!gray){
-  const envScene=new T.Scene()
-  envScene.background=new T.Color(c.sky)
-  for(const [x,y,z,col] of [[-2,4,-3,0xffedda],[3,3,1,0xeefaff],[-1,-3,0,0x444343]]){
-    const b=new T.Mesh(new T.BoxGeometry(2,2,2),new T.MeshBasicMaterial({color:new T.Color(col).multiplyScalar(y>0?3:1)}))
-    b.position.set(x,y,z);envScene.add(b)
+ async function illuminate(){
+  if(pkg.sky&&!gray){
+   const data=await expand(pkg.sky)
+   const hd=new HDRLoader().parse(data)
+   if(!hd.data)throw Error('HDR image did not decode')
+   if(hd.data.buffer!==data)releaseScratch(data)
+   const hdr=new T.DataTexture(hd.data,hd.width,hd.height,T.RGBAFormat,hd.type)
+   hdr.flipY=true;hdr.minFilter=hdr.magFilter=T.LinearFilter;hdr.colorSpace=T.LinearSRGBColorSpace
+   hdr.mapping=T.EquirectangularReflectionMapping;hdr.needsUpdate=true;textures.hdr=hdr
+   const env=new T.PMREMGenerator(renderer)
+   const rt=env.fromEquirectangular(hdr);env.dispose()
+   scene.environment=rt.texture;scene.environmentIntensity=c.environment??.42
+   textures.environment=rt.texture
+   delete pkg.sky
+  }else if(!gray){
+   const envScene=new T.Scene()
+   envScene.background=new T.Color(c.sky)
+   for(const [x,y,z,col] of [[-2,4,-3,0xffedda],[3,3,1,0xeefaff],[-1,-3,0,0x444343]]){
+     const b=new T.Mesh(new T.BoxGeometry(2,2,2),new T.MeshBasicMaterial({color:new T.Color(col).multiplyScalar(y>0?3:1)}))
+     b.position.set(x,y,z);envScene.add(b)
+   }
+   const env=new T.PMREMGenerator(renderer)
+   scene.environment=env.fromScene(envScene,.04,.1,30).texture;env.dispose()
+   scene.environmentIntensity=c.environment??.28;textures.environment=scene.environment
   }
-  const env=new T.PMREMGenerator(renderer)
-  scene.environment=env.fromScene(envScene,.04,.1,30).texture;env.dispose()
-  scene.environmentIntensity=c.environment??.28;textures.environment=scene.environment
  }
+ const queue=(decorate as typeof decorate & {queuePortrait?:(config:Config,renderer:T.WebGLRenderer,cam:T.PerspectiveCamera,scene:T.Scene,actor:T.Group,display:(m:T.Material)=>void)=>void|(()=>void)}).queuePortrait
+ const early=!!(queue&&quay&&!gray&&!eco&&pkg.sky&&pkg.actor&&config.sharedDisplay!==false&&
+    __CANDIDATE__!=='uncascaded'&&T.REVISION==='188'&&gl.getExtension('KHR_parallel_shader_compile'))
+ const actorReady=pkg.actor?parseLocal(new GLTFLoader(),pkg.actor):Promise.resolve(undefined)
+ async function loadStage(){
+   let closePrime:(()=>void)|void=undefined
+   const [person]=await Promise.all([actorReady,early?illuminate():null])
+   if(early&&person&&queue){
+      const before=gl.drawingBufferColorSpace,old=renderer.outputColorSpace,mapping=renderer.toneMapping
+      try{
+         renderer.outputColorSpace=T.LinearSRGBColorSpace;renderer.toneMapping=T.NoToneMapping
+         if(gl.drawingBufferColorSpace===before){
+            closePrime=queue(config,renderer,cam,scene,person.scene,prepareOutput)
+            timing.portrait=Math.round(performance.now()*10)/10
+         }
+      }finally{renderer.outputColorSpace=old;renderer.toneMapping=mapping}
+   }
+   return {person,closePrime}
+ }
+ const stage=loadStage()
+ const [model,{person:actor,closePrime},font]=await Promise.all([early?stage.then(loadMesh):loadMesh(),stage,typeReady])
+ delete pkg.world;delete pkg.actor;delete pkg.fallback
+ mark('gltf')
+ const world=model.scene
+ scene.add(world,cam,hemi,sun,sun.target)
+ if(!early)await illuminate()
  mark('environment')
- const ctx:Context={liveSeed:worldSeed,scene,cam,renderer,world,config,actor,motion:pkg.motion?JSON.parse(new TextDecoder().decode(await expand(pkg.motion))):undefined,story,hemi,sun,textures,random:seed(worldSeed),gray,showcase:test,
+ const ctx:Context={liveSeed:worldSeed,scene,cam,renderer,world,config,actor,motion:pkg.motion?await unpackMotion(pkg.motion):undefined,story,hemi,sun,textures,random:seed(worldSeed),gray,showcase:test,
   hours:clock.startHour,lod:__CANDIDATE__==='lod',skipBatch:__CANDIDATE__==='unbatched',skipCascades:eco||__CANDIDATE__==='uncascaded',
-  gradient:pkg.field?{field:new Float32Array(lightingLanes(new Uint8Array(await expand(pkg.field)),pkg.transfer.states.length,true).buffer),metadata:pkg.transfer}:undefined}
+  gradient:pkg.field?{field:await unpackField(pkg.field,pkg.transfer.states.length),metadata:pkg.transfer}:undefined}
  delete pkg.field;delete pkg.motion
  const foley=new Foley(pkg),fx=decorate(ctx)
  const pipeline=config.style==='quay'&&!gray&&config.sharedDisplay!==false&&T.REVISION==='188'
@@ -284,6 +370,20 @@ async function boot(){
  // in both LinearSRGB and SRGB modes. Move the terminal transfer into the
  // material. A mirror receives linear light, while screen fragments retain
  // the original ACES stage before sRGB and before MSAA resolves or blends.
+ function prepareOutput(m:T.Material){
+   const tone=T.ShaderChunk.tonemapping_pars_fragment
+   const prepare=m.onBeforeCompile,key=m.customProgramCacheKey(),filmic=m.toneMapped
+   m.customProgramCacheKey=()=>key+'|shared188|'+Number(filmic)
+   m.onBeforeCompile=function(code,r){
+     prepare.call(this,code,r)
+     const t='#include <tonemapping_fragment>',c='#include <colorspace_fragment>'
+     const f=code.fragmentShader
+     if(!f.includes(c)&&!f.includes(t))return
+     const map=filmic?'if( toneMappingExposure >= 0.0 ) gl_FragColor.rgb = ACESFilmicToneMapping( gl_FragColor.rgb );':''
+     const encode='if( toneMappingExposure >= 0.0 ) gl_FragColor = sRGBTransferOETF( gl_FragColor );'
+     code.fragmentShader=tone+'\n'+f.replaceAll(t,map).replaceAll(c,encode)
+   }
+ }
  function shareDisplay(){
    if(gray||config.style!=='quay'||config.sharedDisplay===false)return false
    const tone=T.ShaderChunk.tonemapping_pars_fragment
@@ -300,19 +400,7 @@ async function boot(){
    renderer.outputColorSpace=T.LinearSRGBColorSpace
    if(gl.drawingBufferColorSpace!==before){renderer.outputColorSpace=T.SRGBColorSpace;return false}
    renderer.toneMapping=T.NoToneMapping
-   for(const m of seen){
-      const prepare=m.onBeforeCompile,key=m.customProgramCacheKey(),filmic=m.toneMapped
-      m.customProgramCacheKey=()=>key+'|shared188|'+Number(filmic)
-      m.onBeforeCompile=function(code,r){
-        prepare.call(this,code,r)
-        const t='#include <tonemapping_fragment>',c='#include <colorspace_fragment>'
-        const f=code.fragmentShader
-        if(!f.includes(c)&&!f.includes(t))return
-        const map=filmic?'if( toneMappingExposure >= 0.0 ) gl_FragColor.rgb = ACESFilmicToneMapping( gl_FragColor.rgb );':''
-        const encode='if( toneMappingExposure >= 0.0 ) gl_FragColor = sRGBTransferOETF( gl_FragColor );'
-        code.fragmentShader=tone+'\n'+f.replaceAll(t,map).replaceAll(c,encode)
-      }
-   }
+   for(const m of seen)prepareOutput(m)
    // Exposure is a built-in scalar restored on every target change. Keep
    // the signed sentinel within the nested render, even on an exception.
    const paint=renderer.render.bind(renderer)
@@ -426,7 +514,7 @@ async function boot(){
       for(const id of ['lite','performance','high'])press('profile-'+id,id===quality)
    }
    label('time',String(Math.floor(hour())).padStart(2,'0')+':'+String(Math.floor((hour()*60+.00001)%60)).padStart(2,'0'))
-   label('quality',quay?(eco?'轻量':quality==='high'?'最高':'中档'):quality==='high'?'高质':'流畅');label('lock',locked?'已锁时':'流动中');label('flow',locked?'时间流动':'锁定天色')
+   label('quality',quay?(eco?'低档':quality==='high'?'最高':'中档'):quality==='high'?'高质':'流畅');label('lock',locked?'已锁时':'流动中');label('flow',locked?'时间流动':'锁定天色')
    label('pause',paused?'继续':'暂停');label('action',config.interaction[(mode==='tour'?selectShot(sequence,photo).item.active??active:active)?0:1]);label('sound',foley.muted?'听声音':'静音')
    press('tour',mode==='tour');press('roam',mode==='free');press('pause',paused);press('sound',!foley.muted)
    document.body.classList.toggle('roam',mode==='free')
@@ -588,10 +676,7 @@ async function boot(){
  // The overlay measures intervals between actual interactive draws.
  // Only collect when requested. Never mix a pause, a hidden tab or an
  // inspection capture into the frame sample.
- const device=String(gpu)
- const hardware=device.match(/(?:GeForce )?RTX [0-9]+(?: Ti)?|GTX [0-9]+|Radeon [^,(]+|Intel(?:\(R\))? (?:UHD|Iris)[^,(]*/i)?.[0]??device.slice(0,56)
- const slow=/SwiftShader|llvmpipe|WARP|Microsoft Basic Render/i.test(device)
- const integrated=/Intel.*(?:UHD|Iris)/i.test(device)
+
  const panel=document.createElement('output')
  panel.id='speed';panel.hidden=true
  panel.setAttribute('aria-live','off')
@@ -603,7 +688,7 @@ async function boot(){
  const advice=document.createElement('p')
  advice.id='adapter'
  const suffix=slow?'当前为软件渲染。请使用支持硬件加速的独立显卡。':integrated?'当前为核显。若有独显，建议用本机工具包的独显入口打开。':''
- const how=quay?(eco?'轻量档适合核显。按 G 查看画质选项。':'按 G 切换中档与最高档。最高档适合参赛取景。'):'按 G 切换高质和流畅。'
+ const how=quay?(eco?'低档优先保持流畅。按 G 查看画质选项。':'按 G 切换中档与最高档。最高档适合参赛取景。'):'按 G 切换高质和流畅。'
  advice.textContent='渲染设备　'+hardware+'。'+suffix+' 按 P 看帧率。'+how+'暂停时停止重复绘制，仍可环顾和拍照。'
  by('flow').before(advice)
  if(quay&&!test){
@@ -613,8 +698,8 @@ async function boot(){
    tray.setAttribute('aria-label','画质')
    const hint=document.createElement('p')
    hint.style.cssText='font-size:13px;margin:6px 0 12px'
-   hint.textContent='进出轻量档会重新加载并回到起点。'
-   for(const [id,title] of [['lite','轻量'],['performance','中档'],['high','最高']]){
+   hint.textContent='进出低档会重新加载并回到起点。'
+   for(const [id,title] of [['lite','低档'],['performance','中档'],['high','最高']]){
      const item=document.createElement('button')
      item.id='profile-'+id
      item.textContent=title
@@ -636,7 +721,7 @@ async function boot(){
      tray.append(item)
    }
    by('flow').before(tray,hint)
-   by('quality').title=eco?'画质选项 (G)':'切换中档与最高档 (G) · 轻量档见说明'
+   by('quality').title=eco?'画质选项 (G)':'切换中档与最高档 (G) · 低档见说明'
  }
  const times:number[]=[]
  let lastPaint=0,deadline=0
@@ -678,6 +763,9 @@ async function boot(){
    }
    quality=id;dirty=true;clearPanel();show()
  }
+ // Offline review can scan an entire action together with the camera.
+ // Playback, normal input and all timed acceptance runs use real time.
+ let scanSpeed=1
  function render(now:number){
    const dt=Math.max(0,(now-previous)/1000)
    // A frame queued before compilation, reset or unpause can carry a
@@ -687,7 +775,7 @@ async function boot(){
    if(disposed)return
    if(!manual){
      if(!paused||dirty){
-       advance(dt);draw()
+       advance(dt*scanSpeed);draw()
        if(!panel.hidden&&!paused)pulse()
      }else if(performance.now()>notice&&notice){by('tip').style.opacity='0';notice=0}
    }
@@ -728,7 +816,10 @@ async function boot(){
   reset:()=>{reset();draw();show();return stats()},
   controls:(codes:string[],seconds:number)=>{free();keys.clear();codes.forEach(k=>keys.add(k));advance(seconds,true);keys.clear();draw(false);return stats()},
   replay:(frames:any[])=>{reset();return frames.map(e=>{if(e.set)set(e.set);if(e.keys)api.controls(e.keys,e.duration);else advance(e.duration||0,true);draw(false);return stats()})},
-  play:()=>{manual=false;clearPanel();previous=performance.now();return previous},stop:()=>{manual=true;clearPanel();return stats()},
+  play:(speed=1)=>{
+    if(!Number.isFinite(speed)||speed<=0||speed>8||(!test&&speed!==1))throw Error('invalid review speed')
+    scanSpeed=speed;manual=false;clearPanel();previous=performance.now();return previous
+  },stop:()=>{scanSpeed=1;manual=true;clearPanel();return stats()},
   setPrompt:(show:boolean)=>document.body.classList.toggle('clear',!show),commitFrame:()=>gl.finish(),
   glide:(u:number)=>pose(tour(u)),turn:(x:number,y:number)=>turn(x,y),resumeTour:()=>follow(),freeze,
   dispose:()=>{if(disposed)return;disposed=true;manual=true;balanced?.dispose();present?.material.dispose();present?.geometry.dispose();foley.dispose();fx.dispose();Object.values(textures).forEach(t=>t.dispose());release(scene,renderer)}
@@ -784,21 +875,26 @@ async function boot(){
     // The depth batches are only used by secondary passes. Build
     // the index ranges and shadow cells while ANGLE compiles the visible
     // surfaces. Defer the first pose and visible frame until both finish.
-    // Elapsed from navigation, including file parsing. The compiler
-    // does not report a reliable linear percentage. Query no GPU state
-    // while the programs are pending, and retire the timer on failure.
-    const tier=eco?'轻量':quality==='high'?'最高':'中档'
-    const adapter=slow?'软件渲染':integrated?'核显':hardware.replace(/^GeForce /,'').slice(0,19)
-    const elapsed=()=>{
-       if(!window.__failure)label('reading',adapter+' · '+tier+' · 已用 '+Math.floor(performance.now()/1000)+' 秒')
-    }
-    elapsed()
-    const clockId=window.setInterval(elapsed,1000)
     try{
        if(fx.prepare&&pipeline)await fx.prepare()
+       if(early&&combined&&closePrime&&fx.primeLighting){
+           // Fill the shadow maps and depth views in the overlap before
+           // the first colour program is ready. Keep all clocks at zero.
+           ctx.freeLook=false;ctx.hours=hour()
+           cam.updateMatrixWorld()
+           try{
+              fx.tick(sim,active,weather,quality,ctx.hours,0)
+              fx.primeDepth?.(null)
+              fx.primeLighting()
+           }finally{fx.afterFrame?.()}
+           gl.flush()
+       }
        await Promise.all([main,reflected])
-    }finally{window.clearInterval(clockId);pre.dispose()}
+    }finally{pre.dispose()}
+    closePrime?.()
     mark('precompiled')
+    // Let the cover paint before the first expensive driver sync.
+    if(!document.hidden)await new Promise<void>(resolve=>setTimeout(resolve,20))
  }
  draw(false)
  if(!gray&&config.preloadViews?.length){
@@ -829,5 +925,5 @@ async function boot(){
  show();tip(slow||integrated?(slow?'正在使用软件渲染':'正在使用核显')+' · 按 P 看帧率 · 说明中查看设备':'拖动环顾 · 点导览启程 · 按 H 净屏')
  api.ready=true;by('loading').hidden=true;previous=performance.now();requestAnimationFrame(render)
 }
-boot().catch(fatal)
+boot().catch(fatal).finally(stopClock)
 

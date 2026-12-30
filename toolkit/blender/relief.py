@@ -26,6 +26,42 @@ def bell(p,w):return np.exp(-np.square(p/w))
 def grid(w,h,vertices=False):
     ox,oy=([-.5,.5],[-.5,.5]) if vertices else ([-.5+.5/w,.5-.5/w],[-.5+.5/h,.5-.5/h])
     return np.meshgrid(dx*np.linspace(*ox,w),dy*np.linspace(*oy,h))
+# Press marks are spaced by hand, never by a periodic wave. Generate
+# their centres once so the high source and pixel-centred reference share
+# the same locations. A shallow lip returns metal towards the edge of a
+# blow. Overlapping strikes rework part of the preceding impression.
+def impinge(seed):
+    rng=np.random.default_rng(seed)
+    blows=[]
+    for radius,density,depth in [(2.67,.72,.059),(1.49,.58,.047),(.862,.12,.023)]:
+        for glint in range(round(dx*dy*density/(math.pi*radius**2))):
+            a,b=rng.uniform([-dx/2-radius,-dy/2-radius],[dx/2+radius,dy/2+radius])
+            r=radius*rng.uniform(.73,1.27)
+            yaw=rng.normal(.28,.671);aspect=rng.uniform(.76,1.227)
+            blows.append((a,b,r,math.cos(yaw),math.sin(yaw),aspect,depth*rng.uniform(.56,1.28)))
+    return blows
+blows=impinge(seed+17)
+def stipple(x,y):
+    marks=np.zeros_like(x);visit=np.zeros_like(x)
+    cols,rows=x[0],y[:,0]
+    for a,b,r,c,s,aspect,force in blows:
+        l,u=cols.searchsorted([a-1.53*r,a+1.53*r]);h,k=rows.searchsorted([b-1.53*r,b+1.53*r])
+        xp=cols[None,l:u]-a;yp=rows[h:k,None]-b
+        # Rounded punch, sharpest slope inside the displaced rim.
+        q=((c*xp+s*yp)**2+((c*yp-s*xp)*aspect)**2)/(r*r)
+        v=saturate(1.-q*.823);w=v*v*(3.-2.*v)
+        strike=force*(.178*bell(q-.708,.226)-np.square(saturate(1.-q*1.3)))
+        marks[h:k,l:u]=marks[h:k,l:u]*(1.-.612*w)+strike*w
+        visit[h:k,l:u]+=w
+    return marks/np.sqrt(1.+.203*visit)
+def drift(x,y,mm,key):
+    rng=np.random.default_rng(seed+key)
+    u=(x+dx*.5)/mm;v=(y+dy*.5)/mm
+    profile=rng.normal(0.,1.,(int(dy/mm)+2,int(dx/mm)+2))
+    a=u.astype(int);b=v.astype(int)
+    f=u-a;g=v-b
+    f=f*f*(3.-2.*f);g=g*g*(3.-2.*g)
+    return (profile[b,a]*(1.-f)+profile[b,a+1]*f)*(1.-g)+(profile[b+1,a]*(1.-f)+profile[b+1,a+1]*f)*g
 def field(x,y):
     # Repoussé border, plum branches, stippled hammer and hand polish.
     edge=np.minimum(dx/2-np.abs(x),dy/2-np.abs(y))
@@ -43,9 +79,10 @@ def field(x,y):
         petal=saturate((radius-dist)*.834)*(.71+.29*np.cos(phi*5))*saturate(dist*.461)
         flowers=np.maximum(flowers,petal+.838*bell(dist,1.194))
         outline=np.maximum(outline,bell(dist-radius,.447)+bell(dist-2.164,.391))
-    # Irregular impressions. A separate seeded source makes baking independent of object order.
-    d=np.sin(.69*x+.244*np.sin(2.12*y)+.994*y)*np.cos(2.51*x-1.402*y)
-    h=.207+.63*trim+.391*cut+1.012*flowers-.125*outline+.048*d
+    d=stipple(x,y)
+    land=1.-saturate(1.06*trim+.937*flowers+.89*cut+.963*outline)
+    plate=.205+.0147*drift(x,y,5.52,73)+.00765*drift(x,y,1.42,84)
+    h=plate+.63*trim+.391*cut+1.012*flowers-.125*outline+d*(.27+.73*land)
     return h*saturate(edge*.889),flowers,outline,cut,trim,edge
 x,y=grid(W+1,H+1,True)
 z,*_=field(x,y)
@@ -103,9 +140,10 @@ for angle in np.arange(16)*math.pi/8:
     occluded+=horizon/np.sqrt(1+horizon**2)/16
 ao=saturate(1-occluded*.84)
 rand=np.random.default_rng(seed)
-smear=(.45+.3*np.sin(x*.653+np.sin(y*.26))+.22*np.sin(y*.882-x*.361))
+weather=.235*drift(x,y,12.7,55)+.147*drift(x,y,3.58,77)
+smear=saturate(.449+weather+.082*drift(x,y*.751,1.38,78))
 grain=rand.normal(0,.031,size=x.shape)
-polish=saturate(mask+border*.741+twig*.81+bell(x,12)*bell(y,63)*.637+bell(edge,1.11))
+polish=saturate(mask+border*.741+twig*.81+bell(x+2.83*weather,17)*bell(y-9.31,67)*.263+bell(edge,1.11))
 oxide=saturate(.193+.326*smear+.68*incision+occluded*.634+grain*.891-polish*.619)
 copper=np.array([.707,.459,.182])+polish[...,None]*np.array([.236,.282,.239])
 colour=saturate(copper*(1-oxide[...,None])+np.array([.189,.353,.274])*oxide[...,None]+grain[...,None])

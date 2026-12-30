@@ -1,3 +1,4 @@
+import {withCells} from './cells.mjs'
 import {lettering} from './lettering.mjs'
 import {staticGlue} from './basis-wrapper.mjs'
 import {gzipSync,gunzipSync} from 'node:zlib'
@@ -170,10 +171,11 @@ export async function webBundle(j,config,mode='world',options={}){
    [originals,JSON.stringify({config,story}),releaseCredits({...config,basis,decoder:mode==='meshopt'})].join('\n'),
    {full:config.output.fullFont===true})
  const credits=releaseCredits({...config,basis,decoder:mode==='meshopt'},font.report)
- const inputs={config,mode,story,scene:sha(mesh),actor:actor&&sha(actor),motion:motion&&sha(motion),hdr:hdr&&sha(hdr),field:field&&sha(field),scripts,font:font.report,lettering:sha(join(kit,'lib/lettering.mjs')),lock:sha(join(kit,'package-lock.json')),pipeline:sha(join(kit,'lib/build.mjs')),glue:basis?sha(join(kit,'lib/basis-wrapper.mjs')):undefined,notice:hash(credits)}
+ const inputs={config,mode,story,scene:sha(mesh),actor:actor&&sha(actor),motion:motion&&sha(motion),hdr:hdr&&sha(hdr),field:field&&sha(field),scripts,cells:style==='quay'?sha(join(kit,'lib/cells.mjs')):undefined,font:font.report,lettering:sha(join(kit,'lib/lettering.mjs')),lock:sha(join(kit,'package-lock.json')),pipeline:sha(join(kit,'lib/build.mjs')),glue:basis?sha(join(kit,'lib/basis-wrapper.mjs')):undefined,notice:hash(credits)}
  const web=await stage(j,(options.program?'rehearsal-':'web-')+mode,inputs,async d=>{
    const target=mkdir(join(d,'web'))
    const embedded={name:'world-local-basis',enforce:'pre',transform(src,id){
+     if(style==='quay'&&id.replaceAll('\\','/').endsWith('/three/build/three.module.js'))return withCells(src)
      if(!id.replaceAll('\\','/').endsWith('/loaders/KTX2Loader.js'))return
      if(!basis)return 'export class KTX2Loader{}'
      // Keep all transcoder bytes local in the same page. Paths are known to this Three.js release.

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 // Normal file: page, as shipped, driven with real keyboard and pointer input.
 // An interval is between two presentation callbacks with a new draw.
 // This is not input-to-photon latency. Input dispatch is asynchronous.
-export async function hands(page,quality,seconds=24) {
+export async function hands(page,quality,seconds=24,{fixedDrag=false}={}) {
+ assert.equal(typeof fixedDrag,'boolean')
  assert(['high','performance','lite'].includes(quality))
  assert(Number.isFinite(seconds)&&seconds>=24&&seconds<=120)
  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))
@@ -88,9 +89,14 @@ export async function hands(page,quality,seconds=24) {
      const time=performance.now()-begin-ms
      let i=Math.max(last+1,Math.ceil(60*time/duration))
      if(last===0)i=1
+     // Optional matched input. Both runs receive the same twelve samples
+     // per held drag, even if dispatch falls behind the planned clock.
+     if(fixedDrag)i=last+5
      last=i;progress=Math.min(1,i/60)
      const u=progress*progress*(3-2*progress)
-     await at(ms+duration*progress,'pointer',()=>page.mouse.move(Math.round(x+u*dx),Math.round(y+u*dy)))
+     const px=Math.round(x+u*dx),py=Math.round(y+u*dy)
+     await at(ms+duration*progress,'pointer',()=>page.mouse.move(px,py))
+     if(fixedDrag)plan.at(-1).push(px,py)
    }while(progress<1)
    await page.mouse.up()
  }

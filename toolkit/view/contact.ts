@@ -7,6 +7,13 @@ import type {Context} from './core'
 export function contact(ctx:Context){
  const {scene,cam,renderer}=ctx
  const material=new T.MeshDepthMaterial({colorWrite:false,depthTest:true,depthWrite:true,side:T.DoubleSide})
+ // Keep depth-only draws in their own Three.js render state. Reusing
+ // the main scene as a depth target toggles the number of lights twice
+ // per frame and invalidates every visible material's light bindings.
+ // This scene only borrows children during projection, never reparents.
+ const depthView=new T.Scene()
+ depthView.matrixWorldAutoUpdate=false
+ depthView.overrideMaterial=material
  const layer=20
  const depth=new T.DepthTexture(1,1,T.UnsignedIntType)
  depth.minFilter=depth.magFilter=T.NearestFilter
@@ -192,14 +199,16 @@ export function contact(ctx:Context){
    uniforms.wbTexel.value.set(1/w,1/h);sh.uniforms.uTexel.value.copy(uniforms.wbTexel.value)
    sh.uniforms.uF.value.set(1/cam.projectionMatrix.elements[0],1/cam.projectionMatrix.elements[5])
    const mask=cam.layers.mask,auto=renderer.shadowMap.autoUpdate,needs=renderer.shadowMap.needsUpdate
-   const bg=scene.background,over=scene.overrideMaterial,rt=renderer.getRenderTarget()
+   const rt=renderer.getRenderTarget()
    try{
     cam.layers.set(layer);renderer.shadowMap.autoUpdate=false;renderer.shadowMap.needsUpdate=false
-    scene.background=null;scene.overrideMaterial=material
-    renderer.setRenderTarget(prepass);renderer.render(scene,cam)
+    if(scene.matrixWorldAutoUpdate)scene.updateMatrixWorld()
+    depthView.children=scene.children
+    renderer.setRenderTarget(prepass);renderer.render(depthView,cam)
     renderer.setRenderTarget(term);renderer.render(quad,ortho)
    }finally{
-    renderer.setRenderTarget(rt);scene.overrideMaterial=over;scene.background=bg
+    depthView.children=[]
+    renderer.setRenderTarget(rt)
     renderer.shadowMap.autoUpdate=auto;renderer.shadowMap.needsUpdate=needs;cam.layers.mask=mask
    }
  }

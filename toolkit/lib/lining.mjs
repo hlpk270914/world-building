@@ -6,8 +6,9 @@ import assert from 'node:assert/strict'
 import {kit,stepDir,join,stage,obj,json,sha,hash,now} from './job.mjs'
 import {getProject} from './project.mjs'
 import {launch,driver} from './browser.mjs'
-import {loadGeometry} from './garment.mjs'
-import {build} from './build.mjs'
+import {loadGeometry,inspectDigits} from './garment.mjs'
+import {bake,build} from './build.mjs'
+import {settleElbow} from '../view/elbow.mjs'
 
 const V=(...xyz)=>new T.Vector3(...xyz)
 const mm=p=>p.toArray().map(x=>Math.round(x*1000))
@@ -24,8 +25,11 @@ async function capture(dir,index){
        api.set({time:t,shot:'eye',locked:true,active:true,quality:'high',hour:16.75})
        const {keeper}=api.reference()
        if(!keeper)throw Error('The selected web version has no garment charts')
-       charts.push(Object.fromEntries(Object.entries(keeper.surfaces).filter(([name])=>name!=='Face_and_hands')))
-       poses.push({t,sim:api.stats().sim,pose:keeper.pose})
+       if(!keeper.cut?.pattern?.count||!keeper.cut?.points)throw Error('Unmeasured sleeve position')
+       const surfaces=Object.fromEntries(Object.entries(keeper.surfaces).filter(([name])=>name!=='Face_and_hands'))
+       surfaces.Tailored_jacket=keeper.cut.pattern
+       charts.push(surfaces)
+       poses.push({t,sim:api.stats().sim,pose:keeper.pose,points:keeper.cut.points,vertices:keeper.cut.vertices})
     }
     return {poses,charts}
   },times)
@@ -177,20 +181,39 @@ function verifyArm(scene,obj,target){
  }
  return worst
 }
+function compareFold(scene,coat,{points,vertices}){
+ const a=Buffer.from(points,'base64')
+ const p=coat.geometry.attributes.position
+ assert.equal(vertices,p.count)
+ assert.equal(a.length,12*p.count)
+ const xyz=new Float32Array(a.buffer,a.byteOffset,3*vertices)
+ const inv=scene.matrixWorld.clone().invert().multiply(coat.matrixWorld)
+ const v=V(),w=V()
+ let max=0
+ for(let i=0;i<p.count;i++){
+   coat.getVertexPosition(i,v).applyMatrix4(inv)
+   max=Math.max(max,v.distanceToSquared(w.fromArray(xyz,i*3)))
+ }
+ return Math.sqrt(max)*1000
+}
 export async function probeLining(file,motion,live,quick=false){
  const {source,scene,objects:o,sample}=await loadGeometry(file)
  const {cuts,verify}=dress(o,live,sample),parts=Object.values(o)
+ const bend=settleElbow(o.Tailored_jacket,T)
  const sleevesRig=[solver(scene,'l',1),solver(scene,'r',-1)]
  function pose(t){
    for(let side of sleevesRig)side.restore()
    sample(t);verify()
    for(let side of sleevesRig)side.solve(t)
+   bend.apply(t)
  }
- const agreement=live.poses.map(({t,sim,pose:target})=>{
+ const agreement=live.poses.map(({t,sim,pose:target,...coat})=>{
    assert(Math.abs(sim-t)<.009)
    pose(sim)
-   return {t,sim,markerMM:verifyArm(scene,o.Face_and_hands,target)}
+   return {t,sim,markerMM:verifyArm(scene,o.Face_and_hands,target),foldMM:compareFold(scene,o.Tailored_jacket,coat),vertices:coat.vertices}
  })
+ const maxFoldMM=Math.max(...agreement.map(v=>v.foldMM))
+ assert(maxFoldMM<.04,'viewer and CPU sleeve differ by '+maxFoldMM+' mm')
  const maxArmMM=Math.max(...agreement.map(v=>v.markerMM))
  assert(maxArmMM<=.15,'web and independent sleeve pose differ by '+maxArmMM+' mm')
  for(let {metrics:m}of sleevesRig)Object.assign(m,{adjusted:0,elbowMM:0,elbowAt:0,wristMM:0,wristDegrees:0})
@@ -234,7 +257,7 @@ export async function probeLining(file,motion,live,quick=false){
     if(section&&!section(q.reduce((u,i)=>u+g.attributes.uv.getX(i),0)/3))continue
     if(q.some(i=>filter(p.getX(i),p.getY(i),p.getZ(i)))){
       const ids=q.map(remap)
-      keep.push({key,ix:ids[0],a:pts[ids[0]],b:pts[ids[1]],c:pts[ids[2]],x1:0,y1:0,z1:0,x2:0,y2:0,z2:0,last:0})
+      keep.push({key,ids,ix:ids[0],a:pts[ids[0]],b:pts[ids[1]],c:pts[ids[2]],x1:0,y1:0,z1:0,x2:0,y2:0,z2:0,last:0})
     }
   }
   const idx=[...mapping.keys()]
@@ -282,6 +305,31 @@ export async function probeLining(file,motion,live,quick=false){
     }
   }
   return {pairs,first}
+ }
+ // Nonadjacent faces on the same chart. Use the welded neutral
+ // positions to detect neighbours, never the moving positions. A
+ // common edge is an intended seam, not a crossing. As in the
+ // bodice check, coplanar faces are not counted.
+ function selfPairs(panel){
+    const sweep=panel.sweep??=(panel.keep.slice()),rest=panel.vertices
+    const shared=(f,g)=>{
+      for(let i=0;i<3;i++)for(let j=0;j<3;j++){
+        if(rest[f.ids[i]].distanceToSquared(rest[g.ids[j]])<1e-13)return true
+      }
+      return false
+    }
+    sweep.sort((a,b)=>a.x1-b.x1)
+    let pairs=0
+    for(let i=0;i<sweep.length;i++){
+      const f=sweep[i]
+      for(let j=i+1;j<sweep.length;j++){
+         const g=sweep[j]
+         if(g.x1>f.x2)break
+         if(g.y2<f.y1||g.y1>f.y2||g.z2<f.z1||g.z1>f.z2||shared(f,g))continue
+         if(overlaps(g.a,g.b,g.c,f.a,f.b,f.c,true))pairs++
+      }
+    }
+    return pairs
  }
  const coat=o.Tailored_jacket
  const bod=select(coat,'bodice',(_,y)=>y>.779,u=>u<1.4)
@@ -348,10 +396,22 @@ export async function probeLining(file,motion,live,quick=false){
  const regions=[...new Set(tests.flatMap(([,a,b])=>[a,...b]))]
  const counts=Object.fromEntries(regions.map(p=>[p.key,p.keep.length]))
  assert(cuff.length>0&&Object.values(counts).every(n=>n>0))
+ const folds=sleeves.map(p=>({side:p.key,faces:p.keep.length,pairs:0,poses:0,peak:0}))
  let outside=false
  for(let t of timepoints){
   pose(t)
   for(let part of regions)set(part,inv,t)
+  pins=null
+  for(let [k,sleeve] of sleeves.entries()){
+    const n=selfPairs(sleeve),f=folds[k]
+    if(n){f.pairs+=n;f.poses++;if(f.peak<n){f.peak=n;f.at=t}}
+  }
+  if(!outside){
+    ref=hierarchy([...subs,hand,waist,...legs].flatMap(p=>p.keep))
+    adjust(ref)
+    ray.origin.copy(ref.box.max).addScalar(.01);ray.direction.set(0,1,0)
+    assert(!blocked(ref));outside=true
+  }
   const frame=t*motion.fps,i=Math.floor(frame)
   if(t>9.3&&t<18.1){
     const center=V().fromArray(motion.bowl[i][0]).lerp(V().fromArray(motion.bowl[i+1][0]),frame-i)
@@ -371,13 +431,7 @@ export async function probeLining(file,motion,live,quick=false){
     if(hit.pairs>item.peak){item.peak=hit.pairs;item.at=t;item.first=hit.first}
     if(name!=='arm-hand')continue
     assert.equal(hit.pairs,pins.length)
-    if(!ref)ref=hierarchy([...subs,hand,waist,...legs].flatMap(p=>p.keep))
     adjust(ref)
-    if(!outside){
-      // A ray pointing away from the entire rig must escape.
-      ray.origin.copy(ref.box.max).addScalar(.01);ray.direction.set(0,1,0)
-      assert(!blocked(ref));outside=true
-    }
     const unique=new Map(pins.map(p=>[mm(p).join(' '),p]))
     let seen=0,witness=0
     scope++;total+=pins.length
@@ -404,10 +458,37 @@ export async function probeLining(file,motion,live,quick=false){
  const arms=sleevesRig.map(v=>v.metrics)
  const rejected=Object.entries(group).filter(([k,v])=>k!=='arm-hand'&&v.pairs>0).map(([k])=>k)
  if(leaks)rejected.push('exposed arm')
+ if(folds.some(k=>k.pairs>0))rejected.push('sleeve fold')
  if(!Number.isFinite(passage.min)||passage.min<=0)rejected.push('cup profile')
  if(arms.some(t=>!t.adjusted||t.wristMM>=.02||t.wristDegrees>=.02||t.elbowMM<=0||t.elbowMM>=52))rejected.push('arm reach')
- return {source,quick,hz:quick?null:60,seconds:motion.seconds,poses:timepoints.length,arms,agreement,maxArmMM,cuts,counts,group,coverage:{N,scope,total,bins,rays,leaks,exposed,passage,examples:samples,entries,openRayControl:outside},rejected,
-  method:'Quay UV panels and regional skin masks. One non-coplanar edge contact per triangle pair, rounded to 1 mm bins per pose. Emit 401 Fibonacci directions 12 micrometres off each representative. Blockers include both sleeves, bodice, both cuffs, partial arm and leg surfaces and sash. Cup test uses nearby cloth vertices against an upright radius profile, in mm. Finite sampling cannot certify unseen regions, every view, every pose or a minimum clearance.'}
+ return {source,quick,hz:quick?null:60,seconds:motion.seconds,poses:timepoints.length,arms,agreement,maxArmMM,maxFoldMM,folds,cuts,counts,group,coverage:{N,scope,total,bins,rays,leaks,exposed,passage,examples:samples,entries,openRayControl:outside},rejected,
+  method:'Quay UV panels and regional skin masks. The shared bending model is recomputed on a separately imported rig. Compare every jacket vertex in actor coordinates at the reference poses. Self checks exclude triangles sharing a welded rest vertex. One non-coplanar edge contact per triangle pair, rounded to 1 mm bins per pose. Emit 401 Fibonacci directions 12 micrometres off each representative. Blockers include both sleeves, bodice, both cuffs, partial arm and leg surfaces and sash. Cup test uses nearby cloth vertices against an upright radius profile, in mm. Finite sampling cannot certify unseen regions, every view, every pose or a minimum clearance.'}
+}
+
+
+// Check finger edits against the exported skeleton without a web rebuild,
+// GPU or the cost of the full body, furniture and lighting passes.
+export async function fingers(j,o={}){
+ assert(Object.keys(o).every(k=>k==='quick'),'use fingers <run> [--quick]')
+ const c=getProject(j)
+ assert(c.style==='quay'&&c.cast,'requires the fitted quay character')
+ await bake(j,{asset:'actor'})
+ const file=join(stepDir(j,'skin'),'world.glb'),clip=join(stepDir(j,'performer'),'motion.json')
+ const quick=!!o.quick
+ const inputs={quick,skin:sha(file),motion:sha(clip),command:sha(import.meta.filename),geometry:sha(join(kit,'lib/garment.mjs')),lock:sha(join(kit,'package-lock.json'))}
+ const run=await stage(j,quick?'fingers-quick':'fingers',inputs,async d=>{
+    const began=now()
+    const r=await inspectDigits(file,obj(clip),quick)
+    assert.equal(r.source,inputs.skin)
+    const report={...r,motion:inputs.motion,began,ended:now()}
+    const target=json(join(d,'fingers.json'),report)
+    const bad=r.events.length
+    console.log(JSON.stringify({quick,hz:r.hz,frames:r.frames,rest:r.rest,affected:bad,stats:r.stats}))
+    assert.equal(bad,0,'intersecting fingers, see '+d.split(/[\\/]/).at(-1)+'/fingers.json')
+    return {outputs:[target],report:{quick,hz:r.hz,frames:r.frames,rest:r.rest,affected:bad}}
+ })
+ console.log(JSON.stringify({dir:run.dir,...run.report}))
+ return run
 }
 
 // Keep this outside the game's hot loop. Re-run after changing the cloth,
@@ -420,7 +501,7 @@ export async function lining(j,o={}){
  assert(motion.seconds>=32&&motion.fps>0&&motion.bowl?.length,'requires the quay tea sequence')
  const quick=!!o.quick
  const tag=quick?'lining-quick':'lining'
- const inputs={quick,web:sha(index),skin:sha(file),motion:sha(path),checks:sha(import.meta.filename),loader:sha(join(kit,'lib/garment.mjs')),browser:sha(join(kit,'lib/browser.mjs'))}
+ const inputs={quick,web:sha(index),skin:sha(file),motion:sha(path),checks:sha(import.meta.filename),fold:sha(join(kit,'view/elbow.mjs')),loader:sha(join(kit,'lib/garment.mjs')),browser:sha(join(kit,'lib/browser.mjs'))}
  const run=await stage(j,tag,inputs,async dir=>{
    const began=now()
    const payload=await capture(dir,index)
@@ -428,7 +509,7 @@ export async function lining(j,o={}){
    const result={...report,began,ended:now(),web:inputs.web,motion:inputs.motion,poseSource:hash(JSON.stringify(payload.poses)),clothSource:hash(JSON.stringify(payload.charts)),browser:payload.browser}
    const target=json(join(dir,'lining.json'),result)
    assert.deepEqual(report.rejected,[],'review sleeve exposure, arm reach and seams: '+report.rejected.join(', '))
-   return {outputs:[target],report:{poses:report.poses,markersMM:report.maxArmMM,crossings:report.coverage.total,probes:report.coverage.rays,exposed:report.coverage.exposed,cupMM:report.coverage.passage.min,quick}}
+   return {outputs:[target],report:{poses:report.poses,markersMM:report.maxArmMM,foldMM:report.maxFoldMM,self:report.folds.map(f=>f.pairs),crossings:report.coverage.total,probes:report.coverage.rays,exposed:report.coverage.exposed,cupMM:report.coverage.passage.min,quick}}
  })
  console.log(JSON.stringify({dir:run.dir,...run.report}))
 }

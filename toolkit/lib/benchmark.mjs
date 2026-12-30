@@ -117,12 +117,62 @@ function observeAdapters(dir,report){
 }
 const percentile=(r,p)=>r[Math.max(0,Math.ceil(p*r.length)-1)]
 const renderer=/NVIDIA GeForce RTX 4060 Laptop GPU/i
+// A mean can hide the moment a second mirror enters the camera.
+// Count each complete rolling second (a, a+1s]. The lowest count can
+// only drop at the start or as a frame leaves the left-hand edge.
+// Use integer microseconds to avoid losing a sample at an exact boundary.
+export function cadence(rows){
+ assert(rows.length>1,'route sample is too short')
+ const time=rows.map(v=>Math.round(v[0]*1e6)),length=time.at(-1)
+ assert(length>=1e6,'record at least a full second')
+ let streak=0,longest=0,over20=0,lag=0,worstLag=0
+ for(let i=0;i<rows.length;i++){
+   const dt=rows[i][1]
+   assert(Number.isFinite(dt)&&dt>0&&time[i]>(time[i-1]??0),'nonmonotone route clock')
+   if(dt>20){over20++;streak++;lag+=dt}else{streak=0;lag=0}
+   longest=Math.max(longest,streak);worstLag=Math.max(worstLag,lag)
+ }
+ let end=0,begin=0,minimum=Infinity,stop=0,scanned=0
+ const rolling=(a,start)=>{
+   while(end<time.length&&time[end]<=start+1e6)end++
+   const count=end-a
+   scanned++
+   if(count<minimum){minimum=count;begin=a;stop=end}
+ }
+ rolling(0,0)
+ for(let i=0;i<time.length&&time[i]<=length-1e6;i++)rolling(i+1,time[i])
+ const from=time[begin-1]??0
+ const window=rows.slice(begin,stop)
+ function mean(group,k){return group.length?+(group.reduce((s,v)=>s+v[k],0)/group.length).toFixed(1):null}
+ const stages=['colour','shadow','reflection','prepass'].map((name,i)=>{
+   const k=14+i*2
+   return {name,draws:mean(window,k),triangles:mean(window,k+1),
+           routeDraws:mean(rows,k),routeTriangles:mean(rows,k+1)}
+ })
+ // A load signal describes where to look. It is not a per-pass timer.
+ // The slow callback can land just AFTER the window it starved.
+ // Count only submitted frames, but include any overlapping part of
+ // this interval when choosing the pose for replay.
+ let point=rows[begin],inside=null,overlap=-1
+ for(let i=begin;i<time.length&&i<=stop;i++){
+   const crossed=Math.max(0,Math.min(time[i],from+1e6)-Math.max(from,time[i-1]??0))
+   if(crossed>overlap){overlap=crossed;point=rows[i]}
+   if(i<stop)inside=Math.max(inside??0,rows[i][1])
+ }
+ return {minimum,scanned,fromSec:from/1e6,toSec:from/1e6+1,route:point[2],
+         sim:point[9],maxInsideMs:inside,replayIntervalMs:point[1],overlapMs:overlap/1000,
+         replaySec:point[0],spansEnd:point[0]>(from+1e6)/1e6,stages,over20,
+         consecutiveOver20:longest,burstMs:+worstLag.toFixed(4)}
+}
+export function stableLite(metrics){
+ return metrics.fps>=60&&metrics.p95<=16.7&&metrics.cadence.minimum>=60&&metrics.over50ms===0
+}
 function summarize(rows){
  const times=rows.map(r=>r[1]).sort((a,b)=>a-b),sum=times.reduce((x,y)=>x+y,0),mean=sum/times.length
  const slow=[...rows].sort((a,b)=>b[1]-a[1]).slice(0,15)
  const max=(i)=>Math.max(...rows.map(a=>a[i]))
  const values=i=>rows.map(a=>a[i]).filter(Number.isFinite).sort((a,b)=>a-b),scheduled=values(11),latency=values(12)
- return {frames:times.length,elapsedMs:sum,fps:1000/mean,median:percentile(times,.50),p95:percentile(times,.95),p99:percentile(times,.99),
+ return {cadence:cadence(rows),frames:times.length,elapsedMs:sum,fps:1000/mean,median:percentile(times,.50),p95:percentile(times,.95),p99:percentile(times,.99),
    maxMs:max(1),over33ms:rows.filter(x=>x[1]>33.4).length,over50ms:rows.filter(x=>x[1]>50).length,over100ms:rows.filter(x=>x[1]>100).length,peakCalls:max(3),peakTriangles:max(4),peakTextures:max(5),peakGeometry:max(6),peakJsHeap:max(7),scheduledP95:percentile(scheduled,.95),fencePollP95:percentile(latency,.95),peakInFlight:max(13),colourPeakCalls:max(14),colourPeakTriangles:max(15),shadowPeakCalls:max(16),shadowPeakTriangles:max(17),reflectionPeakCalls:max(18),reflectionPeakTriangles:max(19),prePeakCalls:max(20),prePeakTriangles:max(21),slow}
 }
 async function route(page,config,hour,level,seconds,warmup){
@@ -142,8 +192,11 @@ async function route(page,config,hour,level,seconds,warmup){
    a.stop();a.reset()
    const home={locked:true,hour,quality:level,time:0,width:1920,height:1080,shot:'hero'}
    a.set(home)
-   const cycle=config.output.seconds*2
-   const routeAt=s=>1-Math.abs((s%cycle)*2/cycle-1)
+   // Scan one complete camera and action pass in a short diagnostic.
+   // Formal timings always retain the real out-and-back pace.
+   const quick=seconds<60
+   const cycle=quick?seconds:config.output.seconds*2
+   const routeAt=s=>quick?Math.min(1,s/cycle):1-Math.abs((s%cycle)*2/cycle-1)
    let warmStart=performance.now()
    a.play()
    let current=warmStart
@@ -153,7 +206,7 @@ async function route(page,config,hour,level,seconds,warmup){
    a.stop();a.set(home);a.glide(0)
    const initial=a.memory(),rows=[],stages=[]
    a.commitFrame();const before=await raf()
-   const start=a.play(),routeEpochMs=Date.now()+start-performance.now()
+   const start=a.play(quick?Math.min(8,config.output.seconds/seconds):1),routeEpochMs=Date.now()+start-performance.now()
    let old=before.scheduled
    let last=start,id=a.stats().frame,missed=0,hidden=0,unfocused=0
    while(last-start<seconds*1000){
@@ -174,7 +227,7 @@ async function route(page,config,hour,level,seconds,warmup){
      id=s.frame;last=time;a.glide(routeAt(elapsed))
    }
    const final=a.stop(),memory=a.memory(),wallMs=performance.now()-start
-   for(let i=0;i<45&&pending.length;i++)poll((await raf()).time)
+   for(let i=0;i<360&&pending.length;i++)poll((await raf()).time)
    if(pending.length)throw Error('GPU stalled')
    return {hour,level,seconds,warmup,initial,memory,rows,stages,missed,hidden,unfocused,final,wallMs,routeEpochMs}
  },{config,hour,level,seconds,warmup})
@@ -323,7 +376,8 @@ async function controlsBenchmark(j,opt,index,c,levels){
 }
 
 export async function benchmark(j,opt={}){
- const lite=opt.level==='lite',defaultGPU=!!opt['default-gpu']
+ const lite=opt.level==='lite',defaultGPU=!!opt['default-gpu'],uncapped=!!opt.uncapped
+ if(uncapped)assert(lite&&!defaultGPU&&['routes','day','night'].includes(opt.only),'uncapped is for the discrete GPU route only')
  assert(!defaultGPU||opt.only==='controls'||lite,'default-gpu requires controls or lite')
  const index=await build(j),c=getProject(j)
  const quick=!!opt.quick
@@ -332,13 +386,17 @@ export async function benchmark(j,opt={}){
  if(lite)assert(c.style==='quay'&&['controls','day','night','routes'].includes(opt.only),'lite requires a specific waterfront route or controls')
  for(const level of levels)assert(['high','performance','lite'].includes(level))
  if(opt.only==='controls')return controlsBenchmark(j,opt,index,c,levels)
- const duration=quick?9:60,warm=quick?3:12
+ const duration=quick?Math.max(9,Math.min(59,Math.ceil(c.output.seconds/8))):60,warm=quick?3:12
  if(opt.only)assert(['day','night','clock','routes'].includes(opt.only),'unsupported measurement')
  if(opt.only==='clock')assert(!quick&&c.cast&&c.diurnal&&c.cameras.wake,'full water scene required')
  const runClock=!!c.cast&&c.diurnal&&!quick&&(!opt.only||opt.only==='clock')
- const step=(quick?'quick-benchmark':opt.only?'bench-'+opt.only:'benchmark')+(lite?'-lite':'')
- const receipt=await stage(j,step,{index:sha(index),script:sha(join(kit,'lib/benchmark.mjs')),driver:sha(join(kit,'lib/browser.mjs')),levels,sections,duration,warm,runClock,defaultGPU,headed:!!opt.headed,nonce:opt.repeat||null},async dir=>{
-   const report={at:now(),runs:[],liveClock:null,resourceSampling:'Three renderer counters, JS heap and process-independent available RAM samples. GPU allocation is estimated, not a vendor telemetry reading.',host:[]}
+ const step=(quick?'quick-benchmark':opt.only?'bench-'+opt.only:'benchmark')+(lite?'-lite':'')+(uncapped?'-uncapped':'')
+ const receipt=await stage(j,step,{index:sha(index),script:sha(join(kit,'lib/benchmark.mjs')),driver:sha(join(kit,'lib/browser.mjs')),levels,sections,duration,warm,runClock,defaultGPU,uncapped,headed:!!opt.headed,nonce:opt.repeat||null},async dir=>{
+   const report={at:now(),runs:[],liveClock:null,uncapped,
+     pacing:uncapped?'Isolated Chromium, disable-frame-rate-limit and disable-gpu-vsync. GPU throughput including frame submissions. No screen presentation claim.':'Default browser frame pacing, no display setting changed.',
+     routeMode:quick?'single accelerated camera pass, action clock up to 8x, diagnostic only':'real-time camera out and back',
+     rule:'Lite 4060 Laptop, 1920x1080. For each hour after warmup, use uncapped runs >=60 s with mean >=60, every full rolling second >=60, nearest-rank P95 <=16.7 ms and zero intervals above 50 ms. Inspect default playback separately.',
+     resourceSampling:'Three renderer counters, JS heap and process-independent available RAM samples. GPU allocation is estimated, not a vendor telemetry reading.',host:[]}
    const outputs=[]
    const endSensors=observeAdapters(dir,report)
    const monitor=setInterval(()=>report.host.push({at:now(),availableBytes:os.freemem(),rssHarnessBytes:process.memoryUsage().rss}),1500)
@@ -347,11 +405,11 @@ export async function benchmark(j,opt={}){
       report.driver=meta
       const initial=meta.initial
       assert.deepEqual(initial.canvas,[1920,1080])
-      const is4060=renderer.test(initial.gpu),isUHD=/Intel.*UHD Graphics/i.test(initial.gpu)
-      const real=lite?(defaultGPU?isUHD:is4060):is4060
-      report.targetRenderer=real;report.request=lite&&defaultGPU?'Intel UHD':'RTX 4060 Laptop'
+      const is4060=renderer.test(initial.gpu)
+      const real=is4060&&!defaultGPU
+      report.targetRenderer=real;report.request=defaultGPU?'Browser-selected, compatibility only':'RTX 4060 Laptop'
       assert.equal(!!initial.eco,lite,'unexpected rendering profile');assert.equal(initial.pixelRatio,1)
-      if(!quick&&!real)throw Error('the requested physical GPU was not active')
+      if(!quick&&!defaultGPU&&!real)throw Error('the requested physical GPU was not active')
       if(opt.only!=='clock')for(const hour of sections){
        for(const level of levels){
         const name=level+'-'+String(hour).replace('.','h')
@@ -360,13 +418,14 @@ export async function benchmark(j,opt={}){
         assert.equal(data.final.quality,level,'quality drift')
         const summary=summarize(data.rows)
         summary.minPhysicalFree=Math.min(...report.host.map(s=>s.availableBytes))
-        const eligible=!quick&&real&&data.hidden===0&&summary.elapsedMs>=60000&&data.final.canvas[0]===1920&&data.final.canvas[1]===1080&&data.final.pixelRatio===1
+        const eligible=!quick&&real&&data.hidden===0&&data.unfocused===0&&data.missed===0&&summary.elapsedMs>=60000&&data.final.canvas[0]===1920&&data.final.canvas[1]===1080&&data.final.pixelRatio===1
         const row={name,real,routeEpochMs:data.routeEpochMs,power:[startPower,power(dir)],quality:level,hour,...summary,memoryMiB:data.memory.estimatedMiB,from:data.initial.estimatedMiB,
            hidden:data.hidden,unfocused:data.unfocused,eligible,
            lastTextures:data.final.textures,lastGeometries:data.final.geometries,meetsHigh:level==='high'&&eligible&&summary.p95<=33.4&&summary.fps>=29.95,
            meetsMedium:level==='performance'&&eligible&&summary.p95<=33.4&&summary.fps>=29.95,
-           meetsLite:lite&&isUHD&&eligible&&summary.fps>=24&&summary.p95<=50&&summary.over100ms<=.01*summary.frames,
-           near60:eligible&&summary.fps>=59.4,steady60:eligible&&summary.fps>=59.4&&summary.p95<=16.8}
+           meetsLite:lite&&is4060&&eligible&&uncapped&&stableLite(summary),
+           compatibilityOnly:lite&&defaultGPU,uncapped,missed:data.missed,scanSpeed:quick?Math.min(8,c.output.seconds/duration):1,
+           near60:eligible&&summary.fps>=59.4,steady60:eligible&&stableLite(summary)&&uncapped}
         assert(summary.elapsedMs>=duration*1000-.01,'short route')
         for(const r of data.rows){
           assert(r.length===22&&r.slice(14).every(v=>Number.isSafeInteger(v)&&v>=0),'unexpected draw tally')
@@ -384,8 +443,15 @@ export async function benchmark(j,opt={}){
         const slowfile=join(dir,name+'-slow.png')
         await snap(page,slowfile,{time:slow[9],tour:slow[2]*c.output.seconds,hour,quality:level,locked:true});outputs.push(slowfile)
         row.slowFrame=slowfile.split(/[/\\]/).pop()
+        // Replay the same pose on the same tier. A burst can occur
+        // somewhere other than the longest individual interval.
+        const burst=join(dir,name+'-window.png')
+        const {sim,route:u}=row.cadence
+        await snap(page,burst,{time:sim,tour:u*c.output.seconds,hour,quality:level,locked:true})
+        outputs.push(burst)
+        row.windowFrame=burst.split(/[/\\]/).pop()
         report.runs.push(row)
-        console.log(JSON.stringify({name,measuredSeconds:summary.elapsedMs/1000,frames:summary.frames,fps:row.fps,median:row.median,p95:row.p95,estimatedMiB:row.memoryMiB}))
+        console.log(JSON.stringify({name,measuredSeconds:summary.elapsedMs/1000,frames:summary.frames,fps:row.fps,median:row.median,p95:row.p95,minRollingSecond:row.cadence.minimum,worstAtSec:row.cadence.fromSec,uncapped,meetsLite:row.meetsLite,estimatedMiB:row.memoryMiB}))
        }
        if(levels.length===2){
         const [a,b]=report.runs.slice(-2)
@@ -399,7 +465,7 @@ export async function benchmark(j,opt={}){
          report.clockPower=[startPower,power(dir)]
          outputs.push(join(dir,'clock.json'));console.log('clock completed '+now())
       }
-    },{lite}),{headed:!!opt.headed,defaultGPU})
+    },{lite}),{headed:!!opt.headed,defaultGPU,uncapped})
    }finally{clearInterval(monitor);await endSensors?.()}
    report.finished=now()
    outputs.push(json(join(dir,'benchmark.json'),report))

@@ -63,7 +63,15 @@ export function lanes(bytes,inverse=false){
    if(!groups.has(key))groups.set(key,[])
    groups.get(key).push([start,length])
  }
+ // These buffers hold only private scratch between transpose passes.
+ // All bytes are copied back into the caller's view before we return.
  let input=new Uint8Array(0),output=new Uint8Array(0)
+ const release=()=>{
+    if(typeof input.buffer.transfer==='function'&&input.length){
+       input.buffer.transfer(0)
+       output.buffer.transfer(0)
+    }
+ }
  for(const [key,items] of groups){
    // Index deltas and interleaved vertices profit from prediction. The
    // tightly packed skin and morph streams use a plain four-byte transpose.
@@ -71,7 +79,7 @@ export function lanes(bytes,inverse=false){
    for(let next=0;next<items.length;){
      let length=0,from=next
      while(next<items.length&&(next===from||length+items[next][1]<=4194304))length+=items[next++][1]
-     if(input.length<length){input=new Uint8Array(length);output=new Uint8Array(length)}
+     if(input.length<length){release();input=new Uint8Array(length);output=new Uint8Array(length)}
      let n=0
      for(let i=from;i<next;i++){
        const [start,len]=items[i]
@@ -103,6 +111,7 @@ export function lanes(bytes,inverse=false){
      }
    }
  }
+ release()
  return bytes
 }
 

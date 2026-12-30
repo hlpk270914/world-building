@@ -19,14 +19,20 @@ const help=`World · local production   ${publicSpec()}
   node world.mjs review <run> [--full] [--gray] [--stills] [--shot hero] [--cycles] [--wall x,y,z,d1,d2]
   node world.mjs roam <run> --views <JSON双机位数组>
   node world.mjs compare <run> --shot hero [--bypass meshopt] [--time 8] [--roi x,y,w,h]
+  node world.mjs pace <run> [--quick] [--repeat new-id] [--proof-only] [--against pace-folder]
+  node world.mjs pace <run> --input [--fixed-drag] [--headed] [--repeat new-id]
+  node world.mjs pace <run> --read-input latest|pace-input-目录短号   只读拖动与相机记录
+  node world.mjs pace <run> --trace --only day|night --level lite|performance|high [--repeat new-id]
   node world.mjs benchmark <run> [--quick] [--only routes|day|night|clock] [--level high|performance] [--repeat new-id]
-  node world.mjs benchmark <run> --only routes --level lite [--default-gpu] [--repeat new-id]
+  node world.mjs benchmark <run> --only routes --level lite [--default-gpu | --uncapped] [--repeat new-id]
   node world.mjs benchmark <run> --only controls [--default-gpu] [--level high|performance|lite] [--repeat new-id]
   node world.mjs render <run> [--seconds 4] [--interrupt-after 12] [--reserve-gib N]
   node world.mjs resume <run> [--reserve-gib N]
   node world.mjs deliver <run> --version v1.0.0 [--proof-only] [--reserve-gib N]
   node world.mjs variants <run> [--only all|codecs|geometry|lod|meshopt|ktx2-normal]
+  node world.mjs fingers <run> [--quick]
   node world.mjs lining <run> [--quick]
+  node world.mjs buffers <run>     临水预设，独立检查两条加载路径
   node world.mjs check <run> [--faults] [--sequence] [--manual]
   node world.mjs archive <run> --dry-run --version v1.0.0
   node world.mjs finalize <run> --approved v1.0.0
@@ -38,8 +44,8 @@ const help=`World · local production   ${publicSpec()}
 定稿与公开范围需由用户明确指定。常规构建、审片、交付均不会推送。`
 const [op,...rest]=process.argv.slice(2)
 const args=[],opts=Object.create(null)
-const switches=new Set(['original','foss','full','gray','cycles','stills','no-cycles','dry-run','quick','faults','manual','sequence','default-gpu','proof-only','preview','headed','no-write','all','refresh'])
-const values=new Set(['sha256','asset','style','seed','version','level','only','approved','time','hour','exposure','shot','sun','wet','seconds','interrupt-after','reserve-gib','variant','camera','views','bypass','wall','roi','pin','repeat','note','release'])
+const switches=new Set(['original','foss','full','gray','cycles','stills','no-cycles','dry-run','quick','faults','manual','sequence','default-gpu','uncapped','input','fixed-drag','trace','proof-only','preview','headed','no-write','all','refresh'])
+const values=new Set(['sha256','asset','style','seed','version','level','only','approved','time','hour','exposure','shot','sun','wet','seconds','interrupt-after','reserve-gib','variant','camera','views','bypass','wall','roi','pin','repeat','against','read-input','note','release'])
 for(let i=0;i<rest.length;i++){
  const s=rest[i]
  if(!s.startsWith('--'))args.push(s)
@@ -50,7 +56,14 @@ for(let i=0;i<rest.length;i++){
   else{const val=rest[++i];assert(val&&!val.startsWith('--'),'missing value '+s);opts[name]=val}
  }
 }
+if(op==='buffers')assert(!Object.keys(opts).length,'buffers takes just a single run ID')
+if(opts['read-input']!==undefined)assert(op==='pace'&&Object.keys(opts).length===1,'--read-input is read-only and takes no other flags')
+if(opts.input)assert(op==='pace','--input requires pace')
+if(opts['fixed-drag'])assert(opts.input&&!opts.trace,'--fixed-drag requires pace --input')
+if(opts.trace)assert(op==='pace','--trace requires pace')
+if(opts.against!==undefined)assert(op==='pace'&&/^pace-(?:quick-)?[a-f0-9]{12}$/.test(opts.against),'--against expects a local pace report folder name')
 if(opts.wall!==undefined)assert(op==='review'&&opts.full&&!opts.gray,'wall requires a full colour review')
+if(opts.uncapped)assert(op==='benchmark'&&opts.level==='lite'&&!opts['default-gpu']&&['day','night','routes'].includes(opts.only),'--uncapped requires a discrete-GPU lite day, night or routes measurement')
 if(opts['default-gpu'])assert(op==='benchmark'&&(opts.only==='controls'||opts.level==='lite'),'default-gpu requires interactive controls or the lite route')
 if(opts['reserve-gib']!==undefined){
  assert(['deliver','render','resume','space'].includes(op),'frame reserve only applies to movies or planning')
@@ -87,15 +100,29 @@ async function execute(j,name,o){
     break
  }
  case 'review':case 'deliver':case 'compare':case 'roam':return (await import('./lib/review.mjs'))[name](j,o)
+ case 'pace':return o.trace?(await import('./lib/profiling.mjs')).traceFrame(j,o):(await import('./lib/pacing.mjs')).pace(j,o)
  case 'benchmark':return (await import('./lib/benchmark.mjs')).benchmark(j,o)
  case 'render':return (await import('./lib/movie.mjs')).movie(j,await build(j),o)
  case 'variants':return (await import('./lib/variants.mjs')).variants(j,o)
+ case 'fingers':return (await import('./lib/lining.mjs')).fingers(j,o)
  case 'lining':return (await import('./lib/lining.mjs')).lining(j,o)
+ case 'buffers':{
+   assert(!Object.keys(o).length,'buffers takes just a single run ID')
+   const config=(await import('./lib/project.mjs')).getProject(j)
+   assert(config.style==='quay'&&j.data.createdWith?.style==='quay','buffers requires a quay project')
+   const index=await build(j),d=workspace(j,'buffers')
+   const {checkBufferLifetime}=await import('./lib/checks.mjs')
+   const report=await checkBufferLifetime(index,d)
+   const file=json(join(d,'buffers.json'),report)
+   // A focused replay never replaces the full check record.
+   console.log(JSON.stringify({file:rel(j.dir,file),web:report.web,sha256:sha(file),shots:report.shots.length,completeCheck:false}))
+   return report
+ }
  case 'check':return (await import('./lib/checks.mjs')).check(j,o)
  case 'resume':{
    let next=j.prior?.op||'build'
    if(['publish','continue','archive','finalize','clean','restore'].includes(next))throw Error('Use the explicit release or restore command again after checking state.')
-   if(!['bake','build','review','deliver','render','compare','roam','benchmark','check','variants','lining'].includes(next))next='build'
+   if(!['bake','build','review','deliver','render','compare','roam','benchmark','pace','check','variants','fingers','lining','buffers'].includes(next))next='build'
    const more={...j.prior?.options,...o}
    delete more['interrupt-after']
    j.data.pending={op:next,options:more,start:now()}
@@ -210,6 +237,11 @@ async function inventory(target){
 async function main(){
  assert(args.length<=1,'expected one project or run ID')
  if(!op||['help','--help','-h'].includes(op))return console.log(help)
+ if(op==='pace'&&opts['read-input']){
+   const {readInput}=await import('./lib/response.mjs')
+   console.log(JSON.stringify(readInput(target,opts['read-input']),null,2))
+   return
+ }
  if(op==='space'){
    if(Object.keys(opts).length){
      assert(target&&Object.keys(opts).every(k=>['seconds','reserve-gib'].includes(k))&&

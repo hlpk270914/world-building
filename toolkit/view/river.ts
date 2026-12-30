@@ -148,10 +148,18 @@ void main(){
  // of the bow wave dissipates as it travels back across the canal.
  float edge=1.-smoothstep(.0,.74,sideDist);
  slope+=uWake*vec2(.047,-.067)*fan(vec2(d.x,abs(d.y)+max(.0,2.*sideDist)),.393,.244)*edge;
- vec2 ripple=vec2(
-    sin(169.*drift.y+22.4*drift.x+6.37*t+14.6*fineWind.x+6.8*longWind.y),
-    cos(135.4*sweep.x-114.6*sweep.y-8.71*t+9.*fineWind.y+7.41*longWind.x));
- slope+=(.0031+.0097*uWind+.0148*chop)*ripple*spatial;
+ // The 4 cm capillary waves change phase rapidly in grazing views.
+ // Integrate the phase over a rectangular camera sample in metres.
+ // Include advection and the modulation from both wind fields.
+ vec2 phaseFine=vec2(
+    169.*drift.y+22.4*drift.x+6.37*t+14.6*fineWind.x+6.8*longWind.y,
+    135.4*sweep.x-114.6*sweep.y-8.71*t+9.*fineWind.y+7.41*longWind.x);
+ vec2 ex=clamp(.5*abs(dFdx(phaseFine)),.0001,3.141593);
+ vec2 ey=clamp(.5*abs(dFdy(phaseFine)),.0001,3.141593);
+ vec2 sincFine=(sin(ex)/ex)*(sin(ey)/ey);
+ vec2 ripple=vec2(sin(phaseFine.x),cos(phaseFine.y));
+ float flake=.0031+.0097*uWind+.0148*chop;
+ slope+=flake*spatial*(sincFine*ripple);
  slope*=vec2(.565+.435*bank,.18+.82*bank);
  vec3 N=normalize(vec3(slope.x,1.,slope.y));
  float nv=clamp(dot(view,N),0.,1.);
@@ -160,9 +168,10 @@ void main(){
  vec2 surf=ref.xy/ref.w;
  vec2 delta=vec2(dot(slope,vec2(view.z,-view.x)),dot(slope,view.xz));
  vec2 uv=clamp(surf+delta*vec2(.153,.369)*(.41+atten*.59),.001,.999);
- vec3 reflection=texture2D(tDiffuse,uv).rgb;
- float soft=.00057+.0011*(1.-atten);
- reflection=reflection*.71+.145*(texture2D(tDiffuse,uv+vec2(soft,-soft)).rgb+texture2D(tDiffuse,uv+vec2(-soft,soft)).rgb);
+ // The normal changes inside one output pixel. Integrate its actual
+ // reflected area. Keep the long axis anisotropic across the wake.
+ vec2 rx=dFdx(uv),ry=dFdy(uv);
+ vec3 reflection=textureGrad(tDiffuse,uv,rx,ry).rgb;
  float occlusion=.29+.71*smoothstep(.25,.98,abs(d.y)+max(0.,abs(d.x)-1.87)*.91);
  occlusion*=.55+.45*bank;
  // Project the crown, deck depth and abutments down the sun direction.
@@ -396,6 +405,11 @@ export function river(ctx:Context,field:ApronField){
  vertexShader:`uniform mat4 textureMatrix;varying vec4 ref;varying vec3 wp;
  void main(){wp=(modelMatrix*vec4(position,1.)).xyz;ref=textureMatrix*vec4(position,1.);gl_Position=projectionMatrix*viewMatrix*vec4(wp,1.);}`,
  fragmentShader:(ctx.gray?water.replace('max(vec3(0.),c)','vec3(.223+.087*dot(N,normalize(vec3(.3,1.,.7))))'):config.eco?smallWaves:water).replace('sources[15]','sources['+count+']').replace('i<15;','i<'+count+';')}})
+ const mirrored=plane.getRenderTarget().texture
+ mirrored.generateMipmaps=true
+ mirrored.minFilter=T.LinearMipmapLinearFilter
+ mirrored.anisotropy=4
+ mirrored.needsUpdate=true
  plane.name='Canal';plane.rotation.x=-Math.PI/2;plane.position.set(0,0,7.817);scene.add(plane)
  // A multi-view frustum is not a six-plane camera. Preserve the
  // reflector if any view might see it.
@@ -521,7 +535,13 @@ export function river(ctx:Context,field:ApronField){
     }
     glints.attributes.position.needsUpdate=true
   },
-  memory(){const rt=plane.getRenderTarget();return rt.width*rt.height*12+apron.bytes()},
+  memory(){const rt=plane.getRenderTarget();let bytes=rt.width*rt.height*4,w=rt.width,h=rt.height
+   for(;;){
+      bytes+=8*w*h
+      if(w===1&&h===1)break
+      w=Math.max(1,w>>1);h=Math.max(1,h>>1)
+   }
+   return bytes+apron.bytes()},
   state(){return {apron:apron.size(),blade:u.uBlade.value[0].toArray(),impulses:u.sources.value.map((v:T.Vector4)=>v.toArray()),sourceBinding:u.sources.value===impulses&&u.uBlade.value===scull&&u.uPaddle.value===paddle,reflect:[plane.getRenderTarget().width,plane.getRenderTarget().height]}},
   dispose(){apron.dispose();plane.dispose();glints.dispose();flecks.material.dispose()}
  }

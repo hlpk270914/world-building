@@ -125,16 +125,18 @@ length={k:v.length for k,v in offset.items()}
 # spread. The other three are downward slopes, fitted at the three bones
 # to the evaluated trouser surface at 19.2 s. Recheck with fitting.py
 # after changing either the last, the seat, the figure or the cloth cut.
-resting_digits={"l":{"index":[-0.12,0.353171,0.56453,0.670739],
-           "middle":[-0.031,0.36838,0.583093,0.733025],
-           "ring":[0.065,0.447211,0.636197,0.744063],
-           "pinky":[0.097,0.935185,1.548022,2.194397],
-           "thumb":[-0.81,0.70036,0.864426,0.974405]},
-      "r":{"index":[-0.12,0.339207,0.511702,0.587642],
-           "middle":[-0.031,0.368936,0.566781,0.70187],
-           "ring":[0.065,0.492635,0.726386,0.872119],
-           "pinky":[0.097,1.226783,2.130315,3.313277],
-           "thumb":[-0.81,0.668717,0.782487,0.852272]}}
+resting_digits={"l":{"index":[-0.053615,0.220214,0.613917,0.86408],
+            "middle":[-0.02165,0.227933,0.676348,1.061576],
+            "ring":[0.04069,0.260606,0.744726,1.132016],
+            "pinky":[-0.001175,0.595038,1.297784,1.940666],
+            "thumb":[-0.723045,0.579397,0.86272,1.056936]},
+            "r":{"index":[-0.049,0.207669,0.57413,0.793152],
+            "middle":[-0.021,0.218695,0.664826,1.04429],
+            "ring":[0.039,0.280304,0.841424,1.346022],
+            "pinky":[-0.043,0.888779,2.029484,3.545789],
+            "thumb":[-0.717,0.548445,0.787311,0.937785]}}
+opening_angles={"index":[-0.12,0.353171,0.56453,0.670739],"middle":[-0.031,0.36838,0.583093,0.733025],"ring":[0.065,0.447211,0.636197,0.744063],"pinky":[0.097,0.935185,1.548022,2.194397]}
+
 def ik(a,b,origin,goal,hint):
     h=goal-origin
     d=max(.001,min(h.length,length[a]+length[b]-.0003))
@@ -577,6 +579,18 @@ def pose(t):
                 if drape>0:
                     fan,*curvature=resting_digits[k][digit]
                     depth=curvature[i-1]
+                    if digit=='pinky':
+                        # Draw only the outer two phalanges inwards.
+                        fan-=(0.,.16,.32)[i-1]
+                    if k=='l':
+                        # As the elbow lifts, open the four fingers
+                        # before curling around the bowl. Leave the loaded tips
+                        # alone and release this hand shape at full extension.
+                        unfurl=smooth(lim((tea_reach-.10)/.39))
+                        if unfurl>0 and digit in opening_angles:
+                            open_fan,*open_curve=opening_angles[digit]
+                            fan+=(open_fan-fan)*unfurl
+                            depth+=(open_curve[i-1]-depth)*unfurl
                     aim=facing@zrot(-sg*.263)@V((sg*fan,-1,-depth))
                     ordinary=ordinary.slerp(target_orientation(name,aim,ordinary),drape)
                 if k=='r' and digit=='thumb' and i==3 and pinch>0:

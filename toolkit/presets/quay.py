@@ -724,6 +724,61 @@ for y,z,s in [(3.674,.946,.183),(3.516,wall,.252),(3.78,-4.35,.174),(3.294,wall,
 box('Transom',(0,3.938,wall),(14,.73,.154),'plaster',.009)
 wood('Inside plate',(0,4.246,wall-.019),(14.08,.131,.229),'beam',.006)
 awning(-7.43,7.43,-4.996,1.577,3.87,5.335)
+# Turned profiles in millimetres around a Z-facing spindle. The brass sleeve
+# passes through a small ferrule and meets the bent bar inside its mouth.
+def ferrule(name,x,y,z,profile,mat,n=40):
+    rings=[(.001*h,.001*r) for h,r in profile]
+    pts=[(r*cos(2*pi*i/n),r*sin(2*pi*i/n),h) for h,r in rings for i in range(n)]
+    faces=[tuple(reversed(range(n)))]
+    for a in range(0,(len(rings)-1)*n,n):
+        for j in range(n):
+            u=a+j;v=a+(j+1)%n
+            faces.append((u,v,v+n,u+n))
+    faces.append(tuple(range(len(pts)-n,len(pts))))
+    o=mesh(name,pts,faces,mat,(x,y,z))
+    for i,poly in enumerate(o.data.polygons):
+        poly.use_smooth=0<i<len(faces)-1
+    return o
+
+def slot_head(x,y,z,angle):
+    # Mill a through-slot in the crown. Each side is a solid circular
+    # segment with its own vertical wall, down to the recessed flat seat.
+    # Match all boundaries explicitly. No coplanar top paint or boolean.
+    pts=[];faces=[];n=22
+    def point(px,py,h):
+        pts.append((.001*(px*cos(angle)-py*sin(angle)),.001*(px*sin(angle)+py*cos(angle)),.001*h))
+        return len(pts)-1
+    def wing(r,w,h,side):
+        start=math.asin(w/r)
+        angles=[start+(pi-2*start)*i/n for i in range(n+1)]
+        return [point(side*r*cos(a),side*r*sin(a),h) for a in angles]
+    def stitch(a,b):
+        assert len(a)==len(b)
+        for i in range(len(a)):
+            j=(i+1)%len(a)
+            faces.append((a[i],a[j],b[j],b[i]))
+    base=None
+    for h,r in [(-6.,3.42),(-1.84,3.42),(-1.36,4.71),(-.86,5.71),(-.38,5.96),(.61,5.99),(1.61,5.89)]:
+        left=wing(r,.68,h,1);right=wing(r,.68,h,-1)
+        ring=left+right
+        if base is None:faces.append(tuple(reversed(ring)))
+        else:stitch(base,ring)
+        base=ring
+    faces.append((left[-1],right[0],right[-1],left[0]))
+    for row,side in [(left,1),(right,-1)]:
+        for h,r,w in [(2.15,5.74,.69),(2.81,5.46,.703),(3.32,5.09,.734),
+                      (3.518,4.811,.845),(3.76,3.873,.891),(3.923,2.21,.95)]:
+            nxt=wing(r,w,h,side)
+            stitch(row,nxt);row=nxt
+        faces.append(tuple(row))
+    o=mesh('Screw',pts,faces,'darkBronze',(x,y,z))
+    for poly in o.data.polygons:
+        # Keep the small internal walls distinct from the turned cap.
+        poly.use_smooth=len(poly.vertices)==4 and abs(poly.normal.y)<.999 and abs(poly.normal.x*cos(angle)+poly.normal.z*sin(angle))>.016
+    # Very thin oxidation layer on the floor of the recess only. It's
+    # narrower and shorter than the cut, leaving both lips exposed.
+    box('Cut slot',(x,y,z+.001577),(.01063,.001165,.00015),'coal',.000032,(0,0,angle))
+
 # Deep window, joinery on both sides and bronze hardware.
 box('Half wall',(0,1.354,wall),(3.429,.789,.164),'plaster',.011)
 for z in [wall-.114,wall+.114]:
@@ -760,22 +815,24 @@ for side in [-1,1]:
     box('Escutcheon',(x,2.183,z+.0395),(.088,.212,.014),'copper',.006)
     if relief_meshes:inlay((x,2.183,z+.04653))
     for y in [2.105,2.246]:
-        peg('Grip rivet',(x,y,z+.055),.013,'darkBronze')
-        rod('Bail collar',(x,y,z+.043),(x,y,z+.071),.0122,'copper',22,.0099)
-        loop('Retaining ring',(x,y,z+.062),.012,.0019,'darkBronze','xy',26)
+        ferrule('Bail collar',x,y,z,[(43.,10.6),(45.5,12.04),(47.,12.2),(48.2,12.2),
+                    (50.,11.75),(54.3,10.66),(61.,10.86),(64.,10.59),(65.89,10.32),
+                    (66.24,10.79),(68.94,10.72),(69.65,10.49),(70.32,9.91),(70.61,9.21),(70.69,8.69)],'copper')
+        ferrule('Grip rivet',x,y,z,[(46.,11.54),(46.52,13.18),(47.63,13.95),(48.75,14.04),
+                    (52.,13.13),(55.48,12.93),(56.17,12.67),(56.61,11.73),(56.63,10.21)],'darkBronze')
+        loop('Retaining ring',(x,y,z+.0613),.01134,.00118,'darkBronze','xy',40)
     bail=[(x,2.246,z+.052),(x,2.246,z+.083)]
-    for j in range(1,13):
-        a=j*pi/24
+    for j in range(1,21):
+        a=j*pi/40
         bail.append((x,2.218+.028*cos(a),z+.083+.028*sin(a)))
-    for j in range(13):
-        a=j*pi/24
+    for j in range(21):
+        a=j*pi/40
         bail.append((x,2.133-.028*sin(a),z+.083+.028*cos(a)))
     bail.append((x,2.105,z+.052))
-    path('Bronze bail',bail,.0092,'copper',False,18)
-    for yy in [2.137,2.143,2.208,2.214]:loop('Incised hoop',(x,yy,z+.111),.0092,.000826,'gold','xz',24)
-    for y in [2.093,2.274]:
-        peg('Screw',(x,y,z+.048),.006,'darkBronze')
-        box('Cut slot',(x,y,z+.052),(.0089,.0015,.00046),'coal',.00021,(0,0,.382))
+    path('Bronze bail',bail,.0092,'copper',False,36)
+    for yy in [2.137,2.143,2.208,2.214]:loop('Incised hoop',(x,yy,z+.111),.0092,.000826,'gold','xz',40)
+    for y,slot in [(2.093,-.816),(2.274,.382)]:
+        slot_head(x,y,z+.048,slot+.173*(1.-side))
     attach(hinge,first)
     for y in [2.003,3.019]:
         rod('Hinge pin',(start,y-.084,z+.04),(start,y+.084,z+.04),.024,'darkBronze',16)

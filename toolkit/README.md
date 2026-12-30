@@ -1,4 +1,4 @@
-# World Building · 1.0.4
+# World Building · 1.0.5
 
 本机制作入口是 `node world.mjs`，所有命令在本目录下执行，可从任一带空格或中文的工作区使用。新会话先读 [工作约定](AGENTS.md)、[离线手册](../开始阅读.html) 和 [项目接口](manual/production.html)。
 
@@ -126,7 +126,54 @@ node world.mjs review $run --full
 
 制作工具锁定 Win32 x64。安装清单把每个文件的相对路径与 SHA-256 写成独立字段。调整预设、着色器或命令后再打包应更新版本并重跑验证。保留上一个通过的版本，以便按对应的公开标签和已确认的提交号回退。
 
-## 1.0.4 的启动与人物检查
+## 正式成品上线前
+
+高性能显卡优先，所有操作 UI 提供简体中文与英文两版。默认入口请求高性能显卡，分别核对实际独立 HTML、托管页面和工作站启动器最终使用的设备。设备偏好与画质选择分开。若发生回退或无法确定显卡型号，如实显示并保留可用操作。不要更改系统全局设置。
+
+从 [player-ui.mjs](templates/player-ui.mjs) 取用本地词表、语言选择和显卡偏好函数。将项目实际控件的译文随网页打包，并在两种语言下独立试玩。模板提供常用文案，具体世界须补齐实际全部状态。下列命令在工具目录运行，只核对模板结构和参数。控件接入、键盘与手势、字体、长句和切换进度须再用[双语与显卡检查表](manual/quality.html#product-ui)复核。
+
+```powershell
+node --input-type=module -e "import {checkCopy,strings} from './templates/player-ui.mjs'; console.log(checkCopy(strings))"
+```
+
+## 从一次短测找到要改的镜头
+
+先读 [流畅度与画质](manual/realtime.html)。以下示例在 `toolkit` 下执行，`$run` 取已有运行号。新作先搭终稿密度的一段，再扩建。临水预设支持三档，其余预设先测已接入的档位。新预设要补足缺项。
+
+```powershell
+node world.mjs pace $run --quick
+node world.mjs pace $run --input
+node world.mjs pace $run
+node world.mjs pace $run --repeat second
+node world.mjs pace $run --repeat second --proof-only
+```
+
+`--input` 单独生成 `input.html`、`input.json` 和两份逐帧表。使用 4060 在普通低档网页上对照默认刷新与独立不限帧的同一套键鼠操作，记录实际到达的输入、采样空隙与走动距离。约 24 秒的操作检查不替代正午和夜间的 60 秒路线。两边拖动事件数不同时，补做 `node world.mjs pace $run --input --fixed-drag`，再加 `--headed --repeat equal` 可在有窗口时复核。每次拖动 12 点，五次逐点核对总共 60 个坐标，同时检查计划和事件序列。完成后用 `node world.mjs pace $run --read-input latest` 无渲染复算相机方向与回调间隔。可指定同一工程内的 `pace-input-…` 目录短名。更改灵敏度、相机或记录格式后更新 `lib/response.mjs` 并重新实测。
+
+路线测量请打开命令输出的 `work/pace-…/pace.html`，从所在运行目录进入。短测目录以 `pace-quick-` 开头。第一次正式运行后可直接取出对照目录的短名，再做独立复测。再次使用相同名称和输入时会校验和复用已有记录。需要一轮全新测量时必须换名。
+
+```powershell
+$state = Get-Content -Raw -LiteralPath "../runs/$run/state.json" | ConvertFrom-Json
+$before = Split-Path -Leaf $state.steps.pace.dir
+node world.mjs pace $run --repeat verify2 --against $before
+```
+
+`--against` 只接同一项目运行中已登记的报告文件夹短名。快速报告与正式报告彼此隔离。同一组回调不可当作复测。两个版本的构图、浏览器或显卡不匹配时，分别报告。只有模型、动作或环境资源变化时，会提示同时检查这些内容。`--proof-only` 对当前构建检查已有的路线记录，重算每次回调和完整滑动秒。缺失、损坏或测量程序已经变更时停止，构建阶段仍会照常核验必要输入。
+
+- 低档以 RTX 4060 Laptop 8 GB 为准。在正午和夜间分别检查独立不限帧吞吐和日常浏览器表现。前者平均与任意完整滑动一秒均至少 60 帧，P95 ≤ 16.7 毫秒。工作流另将任何一次超过 50 毫秒的间隔标成待查，保留该轮记录并重走问题路段。日常体验另查实际键鼠操作与慢帧。
+- 中档是常规试玩档。目标稳定 30 帧，争取 60。最高档用于参赛取景与出片，目标稳定 30 帧。两档 P95 约 33.3 毫秒，保留 29.95 帧与 33.4 毫秒的计时容差。核显记录兼容性和实际表现。运行异常、失焦、错误显卡、短测或截图均不能据此给出已达标的结论。
+- 快速轮短于完整路线，加速摄影和动作。正式轮 1920×1080，像素比 1，正午和 20:30 各预热 12 秒后原速走至少 60 秒。`pace.json` 保留判定和同口径对照。`pace.md` 说明算法。原始逐帧表、固定图与慢帧复拍放在各自相邻的计算目录。不要仅复制报告文件。
+- 衣袖检查另记录 `maxFoldMM` 与 `folds`，逐侧核对衣片自身相交。`movie.json` 的 `chroma.temporal` 除中心像素外还检查前后帧的 3×3 邻域。结合实机动作、原帧与解码帧复查真实闪烁。
+
+若长帧换位置出现，可用 `node world.mjs pace $run --trace --only day --level lite` 查内存回收与帧间隔的重叠。它只生成诊断报告，不能代替不带追踪的计时。`node world.mjs pace $run --input --headed --repeat window` 另开窗口复测键鼠走动，窗口需保持焦点。
+
+支持三档的作品可以在工作站执行 `node play.mjs 作品短名 版本 --lite-fast`，请求独显，进入低档的独立不限帧窗口。会增加耗电和发热，显示器刷新率不变。关闭后不保留设置。直接双击成品无需任何工具。需要验收时追加 `--verify-window`，它会检测实际显卡、画布与离线操作。
+
+修改临水手部动作，先跑 `node world.mjs fingers $run --quick` 和 `node world.mjs fingers $run`，再用 `lining` 与 `check --faults --sequence` 验证衣料、家具和网页。手指专项只更新需要重建的人物资产。快速与完整检查分别按 6 Hz、60 Hz 覆盖全段，另查绑定姿势。`fingers.json` 以秒记录每个相交的采样时刻，按同一只手上较靠近拇指的那根手指归组。仅包含三个顶点的主要权重均属于同一手指的三角形。改用另一套骨架时应重新划分。
+
+
+更改 GLB 加载、合批或临时数据回收后，在临水预设上先执行 `node world.mjs buffers $run`，查看打印位置的 `buffers.json`。这个命令不会改写完整验收记录。定稿前再运行 `check --faults --sequence`。程序在四次独立离线启动中交替检查两种内存管理方式，包含同一路径复拍。看 `results.json` 的 `bufferLifetime`，核对初始化和五次绘制的数组上传摘要、相机与画面。该诊断会增加计算和内存占用，计时与峰值另测。
+## 1.0.5 的启动与人物检查
 
 - 在临水预设上分别执行 `node world.mjs review $run --full` 和三档性能复测。首轮检查请先让浏览器使用全新配置。收集启动分段时间，单列浏览器实际可操作的时刻。冷启动的秒数和行走时的帧率衡量不同问题。
 - 前台交互保留完整主画布。着色程序同时编译时，复用空档准备深度批次和远景索引。指节与皮肤各自按原位置、原频率成组计算。排查色差时先单独替换程序，在人物的同一姿态对照眼、嘴、袖口、指甲与逆光处，再评判造型变化。
@@ -153,14 +200,14 @@ node world.mjs lining $run
 - 逐帧导出时，`movie.json` 的 `chroma.checked` 应与总帧数相同。`chroma.peaks` 给出差异最大的 24 个候选帧，`firstReversals` 最多记录最早 24 个发生色差反号的帧。按 `frame` 的零起点编号定位。查看每批逐帧清单的 `chroma` 可找出其余帧，再对源 PNG 运行 `isolatedChroma`。每帧最多列出六个色差峰和一个反号峰。检查原片与 H.264，同一区域来回逐帧观察。具体判据见[画面复核](manual/quality.html)。检测仅作定位，任何自动计数都不等于照片级验收。
 - 切换版本后另建项目或重新构建，保留原配方、机位和原片。请勿直接重用另一份网页的帧清单。中断后运行 `node world.mjs resume $run`，先复核有效帧，再补渲损坏或遗漏部分。
 
-## 1.0.4 的实机操作
+## 1.0.5 的实机操作
 
-单个成品可以直接打开 `finished/<短名>/<版本>/web/index.html`，无需工具链。普通浏览器的选卡由本机环境决定。在已按锁文件准备好的本工作站，若想请求独显，请从 `toolkit` 目录运行下面的命令。示例要求本机已经交付对应版本的茶寮。另一个作品换用实际短名和版本。
+单个成品可以直接打开 `finished/<短名>/<版本>/web/index.html`，无需工具链。普通浏览器的选卡由本机环境决定。在已按锁文件准备好的本工作站，默认优先请求独显，请从 `toolkit` 目录运行下面的命令。示例要求本机已经交付对应版本的茶寮。另一个作品换用实际短名和版本。
 
 ```powershell
-node play.mjs yuting v1.0.4
-node play.mjs yuting v1.0.4 --verify
-node play.mjs yuting v1.0.4 --verify-window
+node play.mjs yuting v1.0.5
+node play.mjs yuting v1.0.5 --verify
+node play.mjs yuting v1.0.5 --verify-window
 ```
 
 启动时核验本地开源 Chromium，使用独立会话断网打开成品，不改系统、浏览器或电源设置。启动窗口显示本次实际显卡。场景窗口关闭后退出。程序仅将手动保存的画面写入工作区的 `captures`。`--verify` 在 1920×1080 的无界面浏览器内检查按键行走和导览。`--verify-window` 使用普通窗口，记录窗口实际画布。看到设备名后再判断是否启用了目标显卡。
@@ -170,12 +217,12 @@ node play.mjs yuting v1.0.4 --verify-window
 ```powershell
 node world.mjs benchmark $run --only controls --default-gpu
 node world.mjs benchmark $run --only controls
-node world.mjs benchmark $run --only routes --level lite --default-gpu
-node world.mjs benchmark $run --only routes
+node world.mjs benchmark $run --only controls --level lite
+node world.mjs pace $run
 node world.mjs benchmark $run --only clock
 ```
 
-`controls` 面向临水配方。每档重置后锁定天色，预热 3.6 秒，用真实浏览器输入在普通网页完成约 24 秒的行走、转身、变焦、开合窗扇和接回导览。`--default-gpu` 保留浏览器默认选卡，省略时请求高性能显卡。`controls.json` 记录设备、动作时间、实际输入、慢帧、可见性、供电及系统采样，附原始间隔表。相同计划在不同帧率下到达的位置可能不同。普通网页的测量适合诊断操作卡顿。正式帧率验收另用 `routes`，固定摄影轨和时段，不能从短测或浮层推断通过。指标均为浏览器内已绘制帧之间的回调间隔，无法直接测到按键至显示器发光的延迟。轻量档在识别到的 Intel UHD 核显上独立测量，其他硬件如实记录，不替代目标设备。若浏览器隐藏设备名可手动选档。每次复测用新的 `--repeat` 标记。
+`controls` 面向临水配方。每档重置后锁定天色，预热 3.6 秒，用真实浏览器输入在普通网页完成约 24 秒的行走、转身、变焦、开合窗扇和接回导览。`--default-gpu` 保留浏览器默认选卡，省略时请求高性能显卡。`controls.json` 记录设备、动作时间、实际输入、慢帧、可见性、供电及系统采样，附原始间隔表。相同计划在不同帧率下到达的位置可能不同。普通网页的测量适合诊断操作卡顿。正式帧率验收另用 `routes`，固定摄影轨和时段，不能从短测或浮层推断通过。指标均为浏览器内已绘制帧之间的回调间隔，无法直接测到按键至显示器发光的延迟。核显只作兼容观察，按实际选卡记录。若浏览器隐藏设备名可手动选档。每次复测用新的 `--repeat` 标记。
 
 ## 临水样例的渲染设置
 
@@ -201,7 +248,7 @@ node world.mjs benchmark $run --only clock
 
 临水配方的 `check` 会读回动画与场景网格，按每秒 60 次检查手掌和膝盖、衣领与颈侧、肩袖、腰封和桌凳。坐稳时，独立核对左右裤料至承重板的距离。灯杆、茶盏及杯口的握持由局部间距和实际图像复查。测量不覆盖采样间隙、所有边界接触和脚底的实机微调，改换服装、路面、骨架和家具必须同时更新配方。`benchmark` 在每段实测前后读取 Windows 电源状态，未取得读数就登记为 unknown。
 
-工具链单独更新时先运行 `node world.mjs release-kit --dry-run`。命令使用本地测试远端，不读取授权信息。核对版本、包的 SHA-256 与放行范围，先运行 `node world.mjs package`。只有经明确同意发布工作流的维护者才可在 toolkit 中运行 `.\private\with-key.ps1 -Action release-kit -Run <已核对的主分支完整提交号> -Version v1.0.4`。只新增当前版本的发布 ZIP，快进主分支并新建 `toolkit/v1.0.4`，不上传作品、不传输 LFS、不改写旧标签。操作中断时按同样参数重试。成功后通过匿名 HTTPS 在独立目录校验新标签、父提交和受保护文件。作品归档仍使用单独的双分支流程。
+工具链单独更新时先运行 `node world.mjs release-kit --dry-run`。命令使用本地测试远端，不读取授权信息。核对版本、包的 SHA-256 与放行范围，先运行 `node world.mjs package`。只有经明确同意发布工作流的维护者才可在 toolkit 中运行 `.\private\with-key.ps1 -Action release-kit -Run <已核对的主分支完整提交号> -Version v1.0.5`。只新增当前版本的发布 ZIP，快进主分支并新建 `toolkit/v1.0.5`，不上传作品、不传输 LFS、不改写旧标签。操作中断时按同样参数重试。成功后通过匿名 HTTPS 在独立目录校验新标签、父提交和受保护文件。作品归档仍使用单独的双分支流程。
 
 旧作复原时，归档的 `release.json` 固定兼容的工作流版本和安装包指纹。若 `sameToolkit` 为 false，先从旧标签中核验并解压对应的 `releases/world-toolkit-vX.Y.Z.zip` 到另一个空目录，按该版的说明验证环境。保留现用版本。不得把新版本导出的字节差异宣称为原版复建通过。
 

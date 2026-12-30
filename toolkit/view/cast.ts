@@ -1,7 +1,8 @@
+import {settleElbow} from './elbow.mjs'
 import * as T from 'three'
 import {clone} from 'three/examples/jsm/utils/SkeletonUtils.js'
 import {eachMesh,seed} from './core'
-import {panelPattern,rememberCut} from './ref'
+import {panelPattern,rememberCut,rememberSleeve} from './ref'
 import {fit,rushHat,fitPilot,pilotStation} from './tailor'
 import type {Context} from './core'
 const V=(x=0,y=0,z=0)=>new T.Vector3(x,y,z)
@@ -169,7 +170,7 @@ function combKeeper(root:T.Object3D){
  const ripple=(p:number)=>1/(1+p*p)
  function swept(x:number,y:number,z:number,out:T.Vector3){
     out.set(x,y,z)
-    if(y<1.535)return out
+    if(y<1.448)return out
     const t=y-1.556,u=z-.046
     const n=1/sqrt(x*x+(t+.018)**2+u*u+.00009)
     const top=step(t,-.021,.041)
@@ -185,8 +186,25 @@ function combKeeper(root:T.Object3D){
     // Project the longitudinal bend onto the scalp tangent plane.
     const side=crest*(.0024+.01018*forward)*(.937-1.32*left)*(.617+.383*ripple((x-.01)/.038))
     const bend=top*forward*(-.0005-.00582*ripple((finger-.016)/.016))*(1-.92*split)
-    const lift=bank-(x*side+bend*(t+.018))*n
-    return out.set(x+side+lift*x*n,y+bend+lift*(t+.018)*n,z+lift*u*n)
+    // Break the smooth reflection along the lower back and temples.
+    // Angles follow the actual head in the neutral mesh. Both sides of
+    // a strip and the cap under it share one continuous displacement.
+    const pole=x*x+u*u
+    const roundBack=step(y,1.448,1.494)*(1-step(u,.011,.046))*step(pole,.0023,.0046)
+    const bay=Math.atan2(x,-u)
+    const arc=bay-.185*sin(27.31*t+.62*bay+.312)+.083*sin(49.17*t+.734*bay)-1.398*t
+    const bunch=sin(11.*arc+.543*sin(12.*bay+26.54*t)+.412)+.571*sin(23.*arc-.76*sin(21.27*t+1.16*bay))
+    const comb=sin(42.*arc+.928*sin(bay*5.22+43.94*t)+.29)
+    const tier=sin(x*49.6+u*38.13+12.*t+.219)
+    const hollow=1-step(t,-.046,.054)
+    const fall=roundBack*(.00117*bunch+.000692*comb-.000658*hollow+.000713*tier)
+    const hat=1.-step(z,.062,.096)
+    const wave=hat*crest*(.00139*sin(202.*finger+14.87*u-.537)+.00094*sin(71.*x+13.4*t-66.4*u+.23)+.00052*sin(328.*finger-.818+6.84*cos(17.66*u+8.2*t)))
+    const lock=hat*crest*step(u,-.044,.074)*ripple((banks-.027)/.046)
+    const cross=.00259*lock*tier+.00174*roundBack*sin(4.*arc-27.12*t)
+    const along=.00267*roundBack*sin(3.*bay+39.17*t-.33)+.00238*lock*sin(108.74*finger+8.64*u)
+    const lift=bank+fall+wave-((x*(side+cross)+bend*(t+.018)+u*along)*n)
+    return out.set(x+side+cross+lift*x*n,y+bend+lift*(t+.018)*n,z+along+lift*u*n)
  }
  const a=V(),b=V(),c=V(),p=V(),v=V(),w=V(),J=new T.Matrix3(),N=new T.Matrix3()
  const d=.00003125
@@ -304,7 +322,7 @@ function combKeeper(root:T.Object3D){
        swept(x,y,z,p);dst.setXYZ(i,p.x,p.y,p.z)
        v.fromBufferAttribute(U,i)
        if(tan)w.fromBufferAttribute(Tg,i)
-       if(y>=1.535){
+       if(y>=1.448){
           swept(x+d,y,z,a).sub(p);swept(x,y+d,z,b).sub(p);swept(x,y,z+d,c).sub(p)
           J.set(a.x,b.x,c.x,a.y,b.y,c.y,a.z,b.z,c.z).multiplyScalar(1/d)
           if(!(J.determinant()>.01))throw Error('reversed crown differential')
@@ -326,7 +344,7 @@ function combKeeper(root:T.Object3D){
           strand++
           if(end-first<24||end>ix.length)continue
           const id=ix[first],sy=P.getY(id)
-          if(sy<1.556)continue
+          if(sy<1.451)continue
           let good=true
           for(let k=first;k<end;k+=6){
              if(ix[k]!==ix[k+3]||ix[k+2]!==ix[k+4]||Math.abs(ix[k]-ix[k+1])!==1||Math.abs(ix[k+5]-ix[k+2])!==1){good=false;break}
@@ -334,8 +352,30 @@ function combKeeper(root:T.Object3D){
           if(!good)continue
           const rand=(m:number)=>{const t=sin(strand*37.817+m*.612+sy*83)*35741.59;return t-Math.floor(t)}
           const z=rand(3),tilt=rand(12)-.5
-          if(z<.612)continue
-          const dy=(.00055+.0085*((z-.612)/.388)**3)*step(sy,1.556,1.582)
+          if(sy>=1.451&&sy<1.622&&P.getZ(id)<.071&&z>.181){
+             // The short locks around the neck do not run in parallel.
+             // Release both edges together. The attached ends remain fixed.
+             const density=step(sy,1.451,1.483)*(1-step(P.getZ(id),.018,.071))
+             const thickness=.00057+.00496*rand(7)**1.87
+             const offset=(rand(6)-.5)*.0114,phase=rand(17)*6.28319
+             const endLean=rand(14)-.5
+             for(let k=first+6;k<end;k+=6){
+               const x=ix[k],y=ix[k+1],t=(k-first)/(end-first)
+               const mid=sin(Math.PI*t)*density
+               const radius=mid*thickness*(.693+.349*sin(6.08*t+phase))
+               const lean=mid*(offset*t+(.00081+.00121*endLean)*sin(t*4.5+phase))
+               p.fromBufferAttribute(dst,x).sub(a.set(0,1.536,.044)).normalize()
+               const dragX=p.z*lean,dragZ=-p.x*lean
+               p.multiplyScalar(radius)
+               p.x+=dragX;p.z+=dragZ;p.y+=endLean*mid*.00456
+               for(const j of [x,y]){
+                 b.fromBufferAttribute(dst,j).add(p);dst.setXYZ(j,b.x,b.y,b.z)
+               }
+             }
+          }
+          const front=P.getZ(id)>.097
+          if(sy<1.556||z<(front?.612:.448))continue
+          const dy=(front?.00055+.0085*((z-.612)/.388)**3:.00082+.0097*((z-.448)/.552)**3)*step(sy,1.556,1.582)
           for(let k=first+6;k<end;k+=6){
              const x=ix[k],y=ix[k+1],t=(k-first)/(end-first)
              const l=sin(Math.PI*t)*dy
@@ -466,14 +506,83 @@ function expressionPlanes(root:T.Object3D){
     const upper=bell(4.21,1452.6,12.9,3.16)
     const bridge=bell(2.,1485.,9.63,13.31)
     const tip=bell(0.,1481.4,8.641,5.78)
-    const dx=rim*(signed*(1.61*tendon-2.65*cheek-.38*chin)+.45*tendon-.74*chin)
+    // Carry the plane down and back from the cheekbone, releasing it
+    // into the jaw. Keep clear of the ear, the eye aperture and the mouth.
+    // Parameters in millimetres in the neutral mesh.
+    // Join the oblique trough to the upper cheek. The last few
+    // millimetres of the lid retain the original closure targets.
+    const orbital=step(Z,105,126)*step(u,10,19)*(1-step(u,42,54))
+       *step(H,1485,1496)*(1-step(H,1514.06,1516.))
+    const outer=u-29.72
+    const hTrough=H-(1508.8+.0731*outer+.008*outer*outer+.43*signed)
+    const lowerRoll=Math.exp(-((hTrough-4.9)**2)/11.-(outer**2)/163)
+    const transition=Math.exp(-((hTrough+.15)**2)/23.-(outer**2)/194)
+    const canine=bell(15.8,1453.6,7.91,7.56)
+    const seal=bell(.0,1448.64,4.73,6.91)
+    const commissure=bell(23.8,1449.12,6.48,7.55)
+    const philtral=bell(4.46,1463.59,2.71,6.43)
+    const cheekFold=bell(26.67-.41*(H-1452.),1464.,4.,12.49)
+    const masseter=bell(51.3,1456.,18.44,14.12)
+    const hollow=bell(41.13,1473.8,14.7,15.0)
+    const surface=step(u,25,47)*(1.-step(u,61,70))*step(Z,33,58)
+    const convergence=bell(38.1,1443.,14.73,13.11)
+    const mentum=bell(22.26,1427.94,16.9,12.6)
+    const jawPlane=protect*surface
+    const sideX=jawPlane*(-(3.23-.31*signed)*masseter-1.986*hollow-.89*convergence)
+    const chinX=front*(1.699*mentum-.33*chin)
+    const dx=front*signed*(.66*canine+.55*commissure)
+       +rim*(signed*(-.394*tendon-1.27*cheek-.329*chin)+.296*tendon-.73*chin)+signed*(sideX+chinX)
        +front*(signed*(1.293*corner+.478*span+.722*wing)-.73*bridge+.29*corner)
-    const dy=rim*((.29+.58*signed)*tendon+(.27-.57*signed)*cheek-.795*chin)
+    const dy=front*(1.036*seal-.457*canine-(.768+.223*signed)*commissure-.372*upper)
+       +rim*((.29+.58*signed)*tendon+(.27-.57*signed)*cheek-.795*chin)
+       +jawPlane*((1.74-.559*signed)*masseter+.827*convergence)+.752*front*mentum
        +front*((.69-1.116*signed)*corner+.32*upper-.21*fold+.47*tip-.382*wing)
-    const dz=rim*((.858+.437*signed)*tendon-(.796-.39*signed)*cheek+1.532*chin)
+    const dz=orbital*((.714-.106*signed)*transition-(.622+.073*signed)*lowerRoll)
+       +front*(.488*philtral+.21*canine+.15*seal-.513*commissure-.443*cheekFold+.299*wing)
+       +rim*((.148+.149*signed)*tendon+(.673+.36*signed)*cheek+1.173*chin)
+       -jawPlane*(1.356*hollow+.811*masseter+.984*convergence)
+       +front*(.98*bell(12.7,1427.11,12.23,9.7)-.866*bell(2.8,1436.13,11.35,3.79))
        +front*(.65*tip-.14*bridge+.449*wing-.42*upper+.659*fold-1.071*corner
           -.641*bell(2.3,1438.1,14.2,4.021)-.48*bell(.0,1425.7,4.1,5.3))
-    return out.set(x+.001*dx,y+.001*dy,z+.001*dz)
+    // The alar cartilage turns around the vestibule, and the inner
+    // margin advances toward the tip. Move the actual surface and carry
+    // the local mapping through the morph positions and their normals.
+    const depth=(Z-145.19)/4.75
+    const rel=(u-8.76+.663*depth-.176*signed)/4.22
+    const trim=step(Z,135.3,140.7)*step(H,1470.3,1474.8)*(1.-step(H,1484.7,1493.4))
+    const well=trim*exp(-rel*rel-depth*depth)
+    const edge=bell(14.22,1478.83,3.93,4.85)*step(Z,135.97,143.18)
+    const ring=bell(10.06,1478.76,7.43,5.9)*exp(-((Z-147.481)**2)/45)
+    const convex=bell(9.17,1488.53,5.13,8.79)*step(Z,139.7,146.91)
+    const crura=bell(3.61,1476.31,2.16,4.62)*step(Z,139.66,143.18)
+    const asym=tip+.82*bridge+.21*convex
+    const wingX=-well*(.946*depth+.95*rel+.714*depth*rel)+.516*edge+.294*convex
+    const wingY=.32*well-.568*edge-.562*crura+.447*ring*depth+.57*convex
+    const wingZ=well*(.43-.61*rel+.65*depth)+.472*tip-.181*edge-.49*convex
+    const hollowX=front*(-.42*asym+signed*wingX)
+    const hollowY=front*(wingY+signed*(.193*edge+.453*ring))
+    const hollowZ=front*(wingZ+signed*(.246*convex-.231*edge))
+    // Soften the transition from the upper lip to the philtrum.
+    // The two upper lobes turn up very slightly at the centre and
+    // meet different pulls at the corners. Keep the mucosa behind
+    // them on the same displacement field through the lip seal.
+    const mouthPlane=step(Z,112.,131.)*step(H,1401.,1414.)*(1.-step(H,1471.,1479.))
+    const upperLip=bell(2.7,1457.27,15.6,7.23)
+    const lowerLip=bell(3.1,1443.23,14.96,5.98)
+    const cupidsBow=bell(4.92,1456.43,3.71,4.77)
+    const split=bell(.1,1458.25,2.13,3.88)
+    const cleft=bell(.2,1449.01,4.21,4.29)
+    const sweep=bell(14.56,1450.21,6.71,6.21)
+    const angle=bell(20.43,1451.87,6.8,6.6)
+    const cheekPull=bell(30.2,1457.3,9.31,9.67)
+    const tension=bell(7.25,1443.87,6.87,3.82)
+    const chinPad=bell(4.3,1424.18,19.47,9.46)
+    const lipX=mouthPlane*(signed*(-1.326*angle-.413*cheekPull-.331*sweep)-.159*cleft)
+    const lipY=mouthPlane*((.773+.578*signed)*angle+.27*cheekPull-.708*sweep
+                  +.552*cupidsBow-.327*split-.76*cleft+.306*lowerLip-.363*upperLip)
+    const lipZ=mouthPlane*(-2.416*upperLip-1.631*lowerLip-.387*split+.37*cupidsBow
+                  +.304*tension-.567*angle-.297*cheekPull+.666*chinPad-.543*cleft)
+    return out.set(x+.001*(dx+hollowX+lipX),y+.001*(dy+hollowY+lipY),z+.001*(dz+hollowZ+lipZ))
  }
  eachMesh(root,o=>{
    if(o.material.name.startsWith('Skin'))sculpt(o,warp,true)
@@ -543,7 +652,7 @@ function skin(root:T.Object3D){
    }
    if(m.name==='Hair'||m.name.startsWith('Eye')&&m.name!=='Eyes'){
      const hair=m.name==='Hair'
-     m.alphaTest=hair?.012:.014;m.opacity=hair?1:m.name==='Eyelashes'?.55:.167
+     m.alphaTest=hair?.012:.014;m.opacity=hair?1:m.name==='Eyelashes'?.687:.171
      m.alphaToCoverage=false;m.transparent=true;m.depthWrite=false;m.side=T.DoubleSide
      // The opaque head provides the depth stop. Blend the fine ends of the
      // cut into its surface before drawing the outer wisps.
@@ -762,17 +871,45 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  // after animation so the short contact penumbra travels with the pads.
  const pads=['l','r'].flatMap(k=>['middle_01','thumb_03','index_03','middle_03','ring_03','pinky_03'].map(id=>actor.getObjectByName(id+'_'+k)!))
  const padsPos=pads.map(()=>V())
+ // Keep the occluders in bone space so the contact and projected
+ // shadows separate naturally during pick-up, roll and release. Dimensions
+ // are in metres. Test the three segments of each digit on the bowl hand.
+ const teaDigits=['thumb','index','middle','ring','pinky'].map((digit,i)=>{
+   const radii=[
+      [.0121,.0115,.0094,.0079],[.0098,.0091,.0073,.0064],
+      [.0106,.0094,.0082,.0068],[.0094,.0088,.0075,.0067],
+      [.0087,.0076,.0064,.0056]
+   ][i]
+   const joints=[1,2,3].map(j=>actor.getObjectByName(digit+'_0'+j+'_l'))
+   if(!joints.every(v=>v&&v instanceof T.Bone))throw Error('left digit articulations missing '+digit)
+   return {radii,joints:joints as T.Bone[],tip:[.016,.0153,.0162,.015,.0128][i]}
+ })
+ const phalanx=teaDigits.flatMap(({radii})=>radii.map(r=>new T.Vector4(0,0,0,r)))
+ const siteL=V()
+ const traceLeft=()=>{
+   for(let n=0;n<5;n++){
+     const {joints,tip}=teaDigits[n]
+     for(let p=0;p<4;p++){
+       const axis=joints[Math.min(p,2)].matrixWorld
+       siteL.set(0,p===3?tip:0,0).applyMatrix4(axis)
+       const end=phalanx[n*4+p]
+       end.set(siteL.x,siteL.y,siteL.z,end.w)
+     }
+   }
+ }
  const lapPoints=Array.from({length:10},()=>new T.Vector4(0,0,0,0))
  const lapAnchors:{pad:number,at:T.Vector3,ref:T.Vector4}[]=[]
  // Conservative per-part bounds follow the evaluated rig. With non-negative
  // normalized skin weights, a vertex is inside the convex hull of its bone
  // images. Cover that hull by the union AABB. Sum all possible morph deltas
  // first, including simultaneous blink and expression tracks.
- const jointBounds=new WeakMap<T.BufferGeometry,Map<number,T.Box3>>()
+ type Bounds=Map<number,T.Box3>&{refit?:(box:T.Box3)=>void}
+ const jointBounds=new WeakMap<T.BufferGeometry,Bounds>()
+ let liveSleeves:ReturnType<typeof settleElbow>|undefined
  function influenceBoxes(g:T.BufferGeometry,vertices?:number[]){
    const saved=!vertices&&jointBounds.get(g)
    if(saved)return saved
-   const perBone=new Map<number,T.Box3>(),a=g.getAttribute('position')
+   const perBone:Bounds=new Map<number,T.Box3>(),a=g.getAttribute('position')
    const idx=g.getAttribute('skinIndex'),weights=g.getAttribute('skinWeight')
    const base=V(),delta=V(),lo=V(),hi=V(),morph=g.morphAttributes.position||[]
    for(let j=0;j<(vertices?vertices.length:a.count);j++){
@@ -797,6 +934,8 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
      }
      if(!Number.isFinite(sum)||Math.abs(sum-1)>.00012)throw Error('unnormalized skin influences')
    }
+   const refit=liveSleeves?.track(g,vertices)
+   if(refit)perBone.refit=refit
    if(!vertices)jointBounds.set(g,perBone)
    return perBone
  }
@@ -806,7 +945,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  // when a morph extrapolates, or a caller moves a rig after evaluation.
  const tighter=new WeakMap<T.SkinnedMesh,{local:T.Box3,world:T.Box3,last:T.Matrix4}>()
  function dressBounds(root:T.Object3D){
-   const parts:{mesh:T.SkinnedMesh,boxes:Map<number,T.Box3>}[]=[]
+   const parts:{mesh:T.SkinnedMesh,boxes:Bounds}[]=[]
    root.traverse(o=>{if(o instanceof T.SkinnedMesh){
      o.boundingSphere=new T.Sphere()
      o.frustumCulled=true
@@ -831,6 +970,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
            .multiply(mesh.skeleton.boneInverses[n]).multiply(mesh.bindMatrix)
          local.union(temp.copy(box).applyMatrix4(matrix))
        }
+       boxes.refit?.(local)
        local.expandByScalar(.004).getBoundingSphere(mesh.boundingSphere!)
        boxState.local.copy(local);boxState.last.copy(mesh.matrixWorld)
        boxState.world.copy(local).applyMatrix4(boxState.last)
@@ -954,6 +1094,9 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  expressionPlanes(actor)
  settleCloth(actor)
  const keeperHair=bristles(actor,491177,false)
+ const elbowSleeves=settleElbow(actor.getObjectByName('Tailored_jacket'),T)
+ liveSleeves=elbowSleeves
+ rememberSleeve((actor.getObjectByName('Tailored_jacket') as T.Mesh).geometry,elbowSleeves.rest)
  const bodyBounds=dressBounds(actor)
  // Work on the neutral mesh coordinates. The keeper's cheek and
  // beard follow his exported six expressions as a single surface.
@@ -1133,6 +1276,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
    // Blender's exported longitudinal bone direction is local +Y.
    const padOffset=[0,.0122,.0129,.0132,.0129,.0097]
    pads.forEach((part,i)=>padsPos[i].set(0,padOffset[i%6],0).applyMatrix4(part.matrixWorld))
+   traceLeft()
    for(const {pad,at,ref}of lapAnchors)ref.w=1.-T.MathUtils.smoothstep(at.distanceTo(padsPos[pad]),.0035,.028)
    bowl.position.fromArray(motion.bowl[index][0]).lerp(V().fromArray(motion.bowl[index+1][0]),k);bowl.position.y+=stage
    
@@ -1558,6 +1702,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
      wristGap=Math.max(wristGap,result.wrist)
    }
    hatClearance=brim()
+   elbowSleeves.apply(tNow)
    bodyBounds();pilotBounds()
  }
  function crew(position:(t:number)=>void){
@@ -1743,7 +1888,7 @@ export function cast(ctx:Context,hull:T.Group,scull:T.Group,lamp:T.Group,pavemen
  if(Number.isFinite(motion.lapTime))actor.traverse(o=>{
    if(o instanceof T.SkinnedMesh&&o.material.name.startsWith('Skin'))fingerRest(o,[motion.lapTime],false)
  })
- return {tick,contacts,crew,influenceBoxes,lapPoints,pads:padsPos,toes,feet:feetPos,reset(){patrons.forEach(p=>p.clear())},info(){
+ return {tick,contacts,crew,influenceBoxes,lapPoints,phalanx,pads:padsPos,toes,feet:feetPos,reset(){patrons.forEach(p=>p.clear())},info(){
     return {pose:segment,t:tNow,freeTips:actor.userData.freeTips,pilotSight:attending.info(),coatLinear:Array.from(dye,c=>c.toArray()),visitors:patrons.map(p=>p.info()),root:actor.getObjectByName('pelvis')!.getWorldPosition(V()).toArray(),eyes:face.getWorldPosition(V()).toArray(),
      bowl:bowl.position.toArray(),middle:touch.getWorldPosition(V()).toArray(),right:hand.getWorldPosition(V()).toArray(),grip:grip.toArray(),feet:feetPos.map(v=>v.toArray()),
      hatClearance,maxAnkleTrackErrorM:maxGap,rowFingerDistanceM:ferryGap,rowWristErrorM:wristGap,rowFootErrorM:footGap,shaftIntersectionM:penetration,clips:model.animations.map((a:any)=>[a.name,a.duration,a.tracks.length])}

@@ -559,6 +559,19 @@ async function imageRegressions(c){
    const make=(spots,base=[164,120,61],pixel=[0,177,125])=>Buffer.from(Array.from({length:25},(_,i)=>
        [...(spots.includes(i)?pixel:base),i*10].slice(0,stride)).flat())
    const observed=isolatedChroma(make([12]),5,5)
+   const neutral=make([]),centre=make([12])
+   const transient=isolatedChroma(centre,5,5,neutral,neutral).temporal
+   assert.equal(transient.brisk,1)
+   assert.equal(transient.disjoint,1)
+   assert.equal(transient.reversed,1)
+   assert.equal(transient.triplet,1)
+   assert.equal(transient.peak,228)
+   const passing=isolatedChroma(centre,5,5,make([11]),make([13])).temporal
+   assert.equal(passing.brisk,1)
+   assert.equal(passing.disjoint,0)
+   assert.equal(isolatedChroma(centre,5,5,centre,neutral).temporal.brisk,0)
+   assert.throws(()=>isolatedChroma(centre,5,5,neutral,neutral.subarray(1)))
+   assert.throws(()=>isolatedChroma(centre,5,5,null,neutral))
    assert.equal(observed.count,1)
    assert.equal(observed.strongest,228)
    assert.equal(observed.reversals,1)
@@ -590,8 +603,185 @@ async function imageRegressions(c){
  copy([probe])
  const invalid=[[probe,probe],...[{id:'../bad'},{max:-1},{min:.2,max:.1},{roi:[-1,1,3,2]},{roi:[1,0,1920,20]},{hour:24},{time:-1},{camera:null}].map(delta=>[{...probe,...delta}])]
  for(const f of invalid)assert.throws(()=>copy(f))
- return {valid:2,chromaFixtures:{channels:[3,4],isolated:true,ordinaryEdge:true,border:true,shapeRefusals:2},wallRefusals:bad.length,bufferRefusals:2,windRefusals:invalid.length,summary}
+ return {valid:2,chromaFixtures:{channels:[3,4],isolated:true,ordinaryEdge:true,border:true,shapeRefusals:2,temporal:{single:true,stationary:true,translated:true,invalidNeighbours:2}},wallRefusals:bad.length,bufferRefusals:2,windRefusals:invalid.length,summary}
 }
+// Synthetic callback schedules exercise timing arithmetic only. The
+// machine, canvas, focus, route length and actual workload are checked
+// separately by benchmark(). Never mix these cases with measured rows.
+export async function checkCadence(){
+ const {cadence,stableLite}=await import('./benchmark.mjs')
+ const make=times=>times.map((t,i)=>{
+   const row=Array(22).fill(0)
+   row[0]=t/1e6;row[1]=(t-(times[i-1]??0))/1e3;row[2]=i/times.length
+   row[9]=row[0];row[14]=1;row[16]=2;row[18]=4;row[20]=8
+   return row
+ })
+ const onTime=Array.from({length:180},(_,i)=>Math.round((i+1)*1e6/60))
+ const sixty=cadence(make(onTime))
+ assert.equal(sixty.minimum,60,'both ends of an exact second')
+ assert.deepEqual(sixty.stages.map(s=>s.draws),[1,2,4,8])
+ const good={fps:60,p95:16.7,cadence:sixty,over50ms:0}
+ assert(stableLite(good))
+ for(const gap of [{fps:59.99},{p95:16.8},{over50ms:1},{cadence:{minimum:59}}]){
+   assert(!stableLite({...good,...gap}),'every limit must hold independently')
+ }
+ // A gap spanning a whole-second bucket boundary can evade fixed bins.
+ const dropped=Array.from({length:270},(_,i)=>(i+1)*1e4)
+   .filter(t=>t<=780000||t>1220000)
+ const burst=cadence(make(dropped))
+ assert.equal(burst.minimum,56)
+ assert.equal(burst.maxInsideMs,10)
+ assert.equal(burst.replayIntervalMs,450)
+ assert.equal(burst.overlapMs,440)
+ assert(burst.spansEnd)
+ assert.equal(burst.over20,1)
+ assert.equal(burst.consecutiveOver20,1)
+ assert.equal(burst.burstMs,450)
+ assert.equal(cadence(make([20000,2000000])).minimum,0)
+ assert.throws(()=>cadence(make([210000,210000,1200000])),/nonmonotone/)
+ assert.throws(()=>cadence(make([12000,999999])),/full second/)
+ // Cross-check a second implementation with one-microsecond boundaries.
+ const mixed=onTime.filter((_,i)=>i%13!==7&&i!==114&&i!==129).map((t,i)=>t+i%3-1)
+ const candidates=[0,...mixed].filter(t=>t+1e6<=mixed.at(-1))
+ const exhaustive=Math.min(...candidates.map(t=>mixed.filter(v=>t<v&&v<=t+1e6).length))
+ assert.equal(cadence(make(mixed)).minimum,exhaustive)
+ // A traced callback can overlap more than one event, including a
+ // background sweep nested under a main-thread collection. Do not add them.
+ const {describeFrames}=await import('./profiling.mjs')
+ const intervals=[[.010,10,.01],[.080,70,.02],[.096,16,.03]]
+ const event=(name,at,ms=0,tid=1,pid=2)=>({name,ts:(at+1000)*1000,dur:ms*1000,tid,pid})
+ const clock={before:0,after:100,zero:0}
+ const trace=[event('world-scan-begin',0),event('MajorGC',4,53),
+    event('MinorGC',23,4),event('MajorGC',10,69,2),event('MajorGC',10,68,1,3),
+    event('V8.GC_BACKGROUND_FULL_ARRAY_BUFFER_SWEEP',11,62,2),event('world-scan-end',100)]
+ const sample=describeFrames(intervals,trace,clock)
+ assert(sample.aligned&&sample.timeline.length===4)
+ assert.deepEqual(sample.detail.map(r=>r.longestGCOverlapMs),[47,0,6])
+ assert.equal(sample.detail[0].collection,'MajorGC')
+ const drift=describeFrames(intervals,trace,{...clock,after:97})
+ assert(!drift.aligned&&drift.detail.every(v=>v.longestGCOverlapMs===null))
+ assert(!describeFrames(intervals,[],clock).aligned)
+ return {fixture:true,traceOverlap:sample.detail[0].longestGCOverlapMs,uniform:sixty.minimum,variable:exhaustive,acrossBoundary:burst.minimum}
+}
+// Installed in a separate offline test page only. Hash the supplied byte
+// range passed to WebGL (before the caller can reuse its staging area).
+// Does not include image/canvas objects, GPU-only attachments or uniforms.
+function observeUploads(legacy){
+ const transfer=ArrayBuffer.prototype.transfer
+ let calls=0,bytes=0
+ if(legacy)Object.defineProperty(ArrayBuffer.prototype,'transfer',{value:undefined,configurable:true})
+ else if(transfer)ArrayBuffer.prototype.transfer=function(...args){
+    const size=this.byteLength,result=Reflect.apply(transfer,this,args)
+    if(args[0]===0){calls++;bytes+=size}
+    return result
+ }
+ const pending=[]
+ async function mark(header,data){
+   const digest=await crypto.subtle.digest('SHA-256',data)
+   return header+':'+Array.from(new Uint8Array(digest),v=>v.toString(16).padStart(2,'0')).join('')
+ }
+ const gl=WebGL2RenderingContext.prototype
+ for(const [name,k] of [['bufferData',1],['bufferSubData',2],['texImage2D',8],['texSubImage2D',8],['texImage3D',9],['texSubImage3D',10]]){
+    const send=gl[name]
+    gl[name]=function(...args){
+       const src=args[k]
+       if(src instanceof ArrayBuffer||ArrayBuffer.isView(src)){
+          const view=src instanceof ArrayBuffer?new Uint8Array(src):src
+          const scale=view.BYTES_PER_ELEMENT||1,at=name==='bufferData'?3:k+1
+          const offset=scale*(args[at]||0)
+          const count=name.startsWith('buffer')?args[at+1]:0
+          const length=count?scale*count:view.byteLength-offset
+          const data=new Uint8Array(view.buffer,view.byteOffset+offset,length)
+          const key=[name,...args.slice(0,k),src.constructor.name,data.length].join('/')
+          pending.push(mark(key,data))
+       }
+       return Reflect.apply(send,this,args)
+    }
+ }
+ window.__uploads=async()=>({calls,bytes,records:await Promise.all(pending.splice(0))})
+}
+// Initial asynchronous decodes may finish in a different order. The
+// multiplicity and content of every upload must still be identical.
+// Keep the original order digest as well and enforce it for each shot.
+function uploadStamp({calls,bytes,records}){
+ const ordered=hash(JSON.stringify(records))
+ const content=hash(JSON.stringify(records.slice().sort()))
+ return {calls,bytes,count:records.length,ordered,content}
+}
+function checkStamp(a,b,initial){
+ assert.equal(a.count,b.count,'different upload count')
+ assert.equal(a.content,b.content,'different GPU input')
+ if(!initial)assert.equal(a.ordered,b.ordered,'different animation submission order')
+}
+function checkReadback(change){
+ assert.equal(change.pixels,1920*1080,'canvas dimensions')
+ assert(change.max<=2&&change.mae<=.0001&&change.channelShareOver2===0,'RGB delta above the regression limits')
+}
+export async function checkBufferLifetime(index,workspace){
+ const {driver,snap,launch,pixels}=await import('./browser.mjs')
+ const subject=sha(index),started=now(),runs=[],shots=[]
+ const testCases=[[1.72,12],[6.3,20.5],[10.4,16.75],[13.4,12],[16.47,20.5]]
+ const labels=['detached','automatic','ordinary-repeat','release-repeat']
+ for(const [idx,legacy] of [false,true,true,false].entries()){
+   const d=mkdir(join(workspace,labels[idx]))
+   const result=await launch(d,browser=>{
+     const proxy={
+       version:()=>browser.version(),
+       async newContext(options){
+         const context=await browser.newContext(options)
+         await context.addInitScript(observeUploads,legacy)
+         return context
+       }
+     }
+     return driver(proxy,index,async(p,m)=>{
+        const hasTransfer=await p.evaluate(()=>typeof ArrayBuffer.prototype.transfer==='function')
+        assert.equal(hasTransfer,!legacy)
+        const stamp=async()=>uploadStamp(await p.evaluate(()=>window.__uploads()))
+        const initial=await stamp(),frames=[]
+        assert(initial.count>0)
+        assert(legacy?initial.calls===0&&initial.bytes===0:initial.calls>0&&initial.bytes>0)
+        for(const [i,[time,hour]] of testCases.entries()){
+           const file=join(d,i+'.png')
+           const v=await snap(p,file,{time,tour:time,hour,quality:'high',locked:true,manual:true,active:true,width:1920,height:1080})
+           assert.equal(v.quality,'high');assert.deepEqual(v.canvas,[1920,1080])
+           frames.push({uploads:await stamp(),sim:v.sim,cam:v.cam,hour:v.hour,calls:v.calls,triangles:v.triangles,sha256:sha(file)})
+        }
+        return {started:m.at,offline:m.offline,browser:m.version,gpu:m.initial.gpu,hasTransfer,initial,frames}
+     })
+   })
+   assert(result.offline)
+   runs.push(result)
+   assert.equal(sha(index),subject)
+ }
+
+ const reference=runs[0],negative={}
+ const sample={calls:0,bytes:0,records:['a','b']},good=uploadStamp(sample)
+ for(const [k,fn] of Object.entries({
+   changedPayload:()=>checkStamp(good,uploadStamp({...sample,records:['a','c']}),true),
+   reversedFrame:()=>checkStamp(good,uploadStamp({...sample,records:['b','a']}),false),
+   singleChannel:()=>checkReadback({pixels:2073600,mae:3/6220800,max:3,channelShareOver2:1/6220800}),
+   broadDrift:()=>checkReadback({pixels:2073600,mae:1/1000,max:1,channelShareOver2:0})
+ })){assert.throws(fn,assert.AssertionError);negative[k]=true}
+ for(const other of runs.slice(1)){
+    assert.equal(reference.gpu,other.gpu);assert.equal(reference.browser,other.browser)
+    checkStamp(reference.initial,other.initial,true)
+ }
+ for(const [i,[time,hour]] of testCases.entries()){
+    const {uploads,sha256,...state}=reference.frames[i]
+    assert(uploads.count>0,'empty upload record')
+    for(const run of runs.slice(1)){
+       const {uploads:next,sha256:pic,...other}=run.frames[i]
+       assert.deepEqual(state,other)
+       checkStamp(uploads,next,false)
+    }
+    const pair=(a,b)=>pixels(join(workspace,labels[a],i+'.png'),join(workspace,labels[b],i+'.png'))
+    const change=pair(0,1),within=[pair(0,3),pair(1,2)],cross=[pair(0,2),pair(3,1),pair(3,2)]
+    shots.push({time,hour,change,within,cross})
+    for(const diff of [change,...within,...cross])checkReadback(diff)
+ }
+ return {web:subject,started,ended:now(),runs:runs.slice(0,2),repeat:runs.slice(2),shots,negative,method:'Four fresh offline launches in ABBA order, B without ArrayBuffer.transfer. Same high quality 1920 x 1080 views. Exact SHA-256 of selected WebGL array uploads including multiplicities, also submission order after initialization. Excludes image sources and uniforms. Six RGB comparisons per shot, including two same-mode controls. Retain observed differences. Max 2 levels, mean <= 0.0001 levels across RGB channels.'}
+}
+
 export async function check(j,opts={}){
  const c=getProject(j),index=await build(j)
  const d=workspace(j,'assertions'),report={at:now(),web:sha(index),style:c.style}
@@ -633,7 +823,11 @@ export async function check(j,opts={}){
  if(opts.manual)report.manual=await (await import('./book.mjs')).inspectBook(mkdir(join(d,'book')))
  if(opts.sequence)report.rehearsal=await (await import('./sequence.mjs')).rehearsal(j,c)
  if(opts.faults){
+   report.cadence=await checkCadence()
    report.transport=payloadTests()
+   if(c.style==='quay'&&j.data.createdWith?.style==='quay'){
+     report.bufferLifetime=await checkBufferLifetime(index,mkdir(join(d,'lifetime')))
+   }
    report.imaging=await imageRegressions(c)
    report.typography=await fontRegression(j,d,index,c)
    if(c.style==='relay'){

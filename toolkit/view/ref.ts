@@ -8,8 +8,13 @@ export function rememberCut(edited:T.BufferGeometry,source:T.BufferGeometry){
  if(typeof location!=='undefined'&&new URLSearchParams(location.hash.slice(1)).has('review'))bases.set(edited,source)
 }
 
+const fittings=new WeakMap<T.BufferGeometry,T.BufferAttribute>()
+export function rememberSleeve(g:T.BufferGeometry,rest:Float32Array){
+ if(bases.has(g))fittings.set(g,new T.BufferAttribute(rest,3))
+}
 function keeperFit(person:T.Object3D,encode:(a:ArrayBufferView)=>string){
  const inverse=person.matrixWorld.clone().invert()
+ let cut:{pattern:{count:number,offsets:string},points:string,vertices:number}|undefined
  const pose:Record<string,number[]>={},surfaces:Record<string,any>={}
  eachMesh(person,o=>{
     if(!(o instanceof T.SkinnedMesh))return
@@ -22,26 +27,45 @@ function keeperFit(person:T.Object3D,encode:(a:ArrayBufferView)=>string){
     const p=src.getAttribute('position'),q=g.getAttribute('position')
     const a=src.morphAttributes.position||[],b=g.morphAttributes.position||[],weights=o.morphTargetInfluences||[]
     if(q.count!==p.count||a.length!==b.length||a.length!==weights.length||a.length&&!src.morphTargetsRelative)throw Error('Changed rest chart '+o.name)
-    const indices:number[]=[],at=new T.Vector3(),dx=new T.Vector3(),dm=new T.Vector3(),ds=new T.Vector3()
-    // Forward only the displacements, measured on the neutral shape.
-    // Blender retains the source topology, smoothing, weights and shaders.
-    for(let i=0;i<p.count;i++){
-       at.fromBufferAttribute(p,i)
-       dx.fromBufferAttribute(q,i).sub(at)
-       for(let k=0;k<a.length;k++)if(weights[k]){
-          dm.fromBufferAttribute(b[k],i).sub(ds.fromBufferAttribute(a[k],i))
-          dx.addScaledVector(dm,weights[k])
+    // Preserve the source to live displacements for the high-poly pass.
+    // Animation-dependent curvature is measured independently from the
+    // neutral chart and MUST NOT be interpolated as a morph target.
+    function sample(buffer:T.BufferAttribute|T.InterleavedBufferAttribute){
+       const indices:number[]=[],at=new T.Vector3(),dx=new T.Vector3(),dm=new T.Vector3(),ds=new T.Vector3()
+       // Forward only the displacements, measured on the neutral shape.
+       // Blender retains the source topology, smoothing, weights and shaders.
+       for(let i=0;i<p.count;i++){
+          at.fromBufferAttribute(p,i)
+          dx.fromBufferAttribute(buffer,i).sub(at)
+          for(let k=0;k<a.length;k++)if(weights[k]){
+             dm.fromBufferAttribute(b[k],i).sub(ds.fromBufferAttribute(a[k],i))
+             dx.addScaledVector(dm,weights[k])
+          }
+          if(dx.lengthSq()<=1e-16)continue
+          indices.push(at.x,at.y,at.z,dx.x,dx.y,dx.z)
        }
-       if(dx.lengthSq()<=1e-16)continue
-       indices.push(at.x,at.y,at.z,dx.x,dx.y,dx.z)
+       return {count:indices.length/6,offsets:encode(new Float32Array(indices))}
     }
-    if(indices.length){
+    const current=sample(q)
+    if(current.count){
        if(o.name in surfaces)throw Error('Duplicate cut '+o.name)
-       surfaces[o.name]={count:indices.length/6,offsets:encode(new Float32Array(indices))}
+       surfaces[o.name]=current
+    }
+    const chart=fittings.get(g)
+    if(chart){
+       if(o.name!=='Tailored_jacket'||cut)throw Error('Ambiguous coat pattern')
+       const points=new Float32Array(3*p.count),v=new T.Vector3()
+       const local=inverse.clone().multiply(o.matrixWorld)
+       for(let i=0;i<p.count;i++){
+         o.getVertexPosition(i,v).applyMatrix4(local)
+         v.toArray(points,i*3)
+       }
+       cut={pattern:sample(chart),points:encode(points),vertices:p.count}
     }
  })
  if(Object.keys(pose).length!==6||!surfaces.Tailored_jacket||!surfaces.Face_and_hands)throw Error('Incomplete keeper fit')
- return {pose,surfaces}
+ if(!cut)throw Error('Missing sleeve reference')
+ return {pose,surfaces,cut}
 }
 
 // Copy only the edited pilot panels. The original high-resolution
@@ -198,7 +222,7 @@ export function sight(ctx:Context,targets:Target[]){
    scene.traverseVisible(o=>{
      if(!(o instanceof T.Mesh)||Array.isArray(o.material))return
      const m=o.material
-     if(!m.visible||m.transparent||!m.depthWrite||m.isShaderMaterial||!o.layers.test(cam.layers))return
+     if(!m.visible||m.transparent||!m.depthWrite||m.isShaderMaterial||o.userData.colourCells||(!o.layers.test(cam.layers)&&!o.userData.colourSource))return
      const roots:string[]=[]
      let actor=false
      for(let p:T.Object3D|null=o;p;p=p.parent){roots.push(p.name);if(p===ctx.actor?.scene)actor=true}

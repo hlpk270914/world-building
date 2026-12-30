@@ -4,7 +4,7 @@ export type Shot=[number[],number[],number]
 export type Weather={wet:number,wind:number,drizzle:number,wear?:number}
 export type Config={title:string,subtitle:string,tag:string,style:string,seed:number,light:{sky:string,fill:string,sun:string,position:number[],power:number,ambient:number,density:number,exposure:number,fog:string,environment?:number,lunarDelayHours?:number},weather:Weather,cameras:Record<string,Shot>,tour:[string|Shot,number][],interaction:string[],output:{seconds:number,fps:number,width:number,height:number},quality:string,clock:{startHour:number,secondsPerDay:number,multiplier:number,hz:number,lock:boolean},geometry:Record<string,any>,movement:{speed:number,eye:number,maximumY?:number,bounds:number[]},[k:string]:any}
 export type Context={freeLook?:boolean,liveSeed:number,scene:T.Scene,cam:T.PerspectiveCamera,renderer:T.WebGLRenderer,world:T.Group,config:Config,random:()=>number,gray:boolean,hemi:T.HemisphereLight,sun:T.DirectionalLight,lod:boolean,skipBatch:boolean,skipCascades:boolean,actor?:any,motion?:any,story:any,gradient?:{field:Float32Array,metadata:any},textures:Record<string,T.Texture>,hours:number,showcase:boolean}
-export type Fx={afterFrame?:()=>void,primeDepth?:(surface?:T.WebGLRenderTarget|null)=>boolean,onFree?:()=>void,clear?:(p:T.Vector3)=>boolean,contacts?:(t?:number[])=>any,tick:(time:number,active:boolean,weather:Weather,quality:string,hour:number,delta:number)=>void,dispose:()=>void,describe?:()=>any,corridor?:(a:T.Vector3,b:T.Vector3)=>T.Vector3[],move?:(from:T.Vector3,to:T.Vector3)=>void,extraBytes?:()=>number,prepare?:()=>Promise<void>,jump?:(time:number,hour:number)=>void}
+export type Fx={primeLighting?:()=>void,afterFrame?:()=>void,primeDepth?:(surface?:T.WebGLRenderTarget|null)=>boolean,onFree?:()=>void,clear?:(p:T.Vector3)=>boolean,contacts?:(t?:number[])=>any,tick:(time:number,active:boolean,weather:Weather,quality:string,hour:number,delta:number)=>void,dispose:()=>void,describe?:()=>any,corridor?:(a:T.Vector3,b:T.Vector3)=>T.Vector3[],move?:(from:T.Vector3,to:T.Vector3)=>void,extraBytes?:()=>number,prepare?:()=>Promise<void>,jump?:(time:number,hour:number)=>void}
 export function seed(n:number){return ()=>{n=(n+0x6D2B79F5)|0;let u=Math.imul(n^(n>>>15),1|n);u^=u+Math.imul(u^(u>>>7),61|u);return ((u^(u>>>14))>>>0)/4294967296}}
 export function eachMesh(group:T.Object3D,fn:(o:T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>)=>void){
   group.traverse(o=>{if(o instanceof T.Mesh&&!Array.isArray(o.material))fn(o)})
@@ -114,6 +114,18 @@ export function batch(root:T.Group,keep:(o:T.Mesh)=>boolean=()=>false,sector=0){
     })
     const combined=mergeGeometries(gs,false)
     if(!combined)throw Error('Batch failed')
+    // Retire only temporary *clones* made here when merging large
+    // geometry. Exclude arrays shared with a source or the final batch.
+    const protect=new Set<ArrayBufferLike>()
+    const arrays=(g:T.BufferGeometry)=>[...Object.values(g.attributes),g.index].flatMap(v=>v?[v.array.buffer]:[])
+    for(const o of items)for(const a of arrays(o.geometry))protect.add(a)
+    for(const a of arrays(combined))protect.add(a)
+    for(const clone of gs)for(const a of arrays(clone)){
+       if(a instanceof ArrayBuffer&&a.byteLength>=131072&&!protect.has(a)){
+          const copy=a as ArrayBuffer & {transfer?:(length?:number)=>ArrayBuffer}
+          if(typeof copy.transfer==='function')copy.transfer(0)
+       }
+    }
     const m=new T.Mesh(combined,items[0].material)
     m.name='batch '+items[0].material.name;m.castShadow=items[0].castShadow;m.receiveShadow=items[0].receiveShadow
     m.userData.worldIDs=items.map(o=>o.userData.worldID)

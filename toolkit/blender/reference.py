@@ -101,14 +101,86 @@ def expression_delta(points):
     upper=bell(4.21,1452.6,12.9,3.16)
     bridge=bell(2.,1485.,9.63,13.31)
     tip=bell(0.,1481.4,8.641,5.78)
-    dx=(rim*(signed*(1.61*tendon-2.65*cheek-.38*chin)+.45*tendon-.74*chin)
+    # Carry the plane down and back from the cheekbone, releasing it
+    # into the jaw. Keep clear of the ear, the eye aperture and the mouth.
+    # Parameters in millimetres in the neutral mesh.
+    # Join the oblique trough to the upper cheek. The last few
+    # millimetres of the lid retain the original closure targets.
+    orbital=(step(Z,105,126)*step(u,10,19)*(1-step(u,42,54))
+        *step(H,1485,1496)*(1-step(H,1514.06,1516.)))
+    outer=u-29.72
+    hTrough=H-(1508.8+.0731*outer+.008*outer*outer+.43*signed)
+    lowerRoll=np.exp(-((hTrough-4.9)**2)/11.-(outer**2)/163)
+    transition=np.exp(-((hTrough+.15)**2)/23.-(outer**2)/194)
+    canine=bell(15.8,1453.6,7.91,7.56)
+    seal=bell(.0,1448.64,4.73,6.91)
+    commissure=bell(23.8,1449.12,6.48,7.55)
+    philtral=bell(4.46,1463.59,2.71,6.43)
+    cheekFold=bell(26.67-.41*(H-1452.),1464.,4.,12.49)
+    masseter=bell(51.3,1456.,18.44,14.12)
+    hollow=bell(41.13,1473.8,14.7,15.0)
+    surface=step(u,25,47)*(1.-step(u,61,70))*step(Z,33,58)
+    convergence=bell(38.1,1443.,14.73,13.11)
+    mentum=bell(22.26,1427.94,16.9,12.6)
+    jawPlane=protect*surface
+    sideX=jawPlane*(-(3.23-.31*signed)*masseter-1.986*hollow-.89*convergence)
+    chinX=front*(1.699*mentum-.33*chin)
+    dx=(front*signed*(.66*canine+.55*commissure)
+        +rim*(signed*(-.394*tendon-1.27*cheek-.329*chin)+.296*tendon-.73*chin)+signed*(sideX+chinX)
         +front*(signed*(1.293*corner+.478*span+.722*wing)-.73*bridge+.29*corner))
-    dy=(rim*((.29+.58*signed)*tendon+(.27-.57*signed)*cheek-.795*chin)
+    dy=(front*(1.036*seal-.457*canine-(.768+.223*signed)*commissure-.372*upper)
+        +rim*((.29+.58*signed)*tendon+(.27-.57*signed)*cheek-.795*chin)
+        +jawPlane*((1.74-.559*signed)*masseter+.827*convergence)+.752*front*mentum
         +front*((.69-1.116*signed)*corner+.32*upper-.21*fold+.47*tip-.382*wing))
-    dz=(rim*((.858+.437*signed)*tendon-(.796-.39*signed)*cheek+1.532*chin)
+    dz=(orbital*((.714-.106*signed)*transition-(.622+.073*signed)*lowerRoll)
+        +front*(.488*philtral+.21*canine+.15*seal-.513*commissure-.443*cheekFold+.299*wing)
+        +rim*((.148+.149*signed)*tendon+(.673+.36*signed)*cheek+1.173*chin)
+        -jawPlane*(1.356*hollow+.811*masseter+.984*convergence)
+        +front*(.98*bell(12.7,1427.11,12.23,9.7)-.866*bell(2.8,1436.13,11.35,3.79))
         +front*(.65*tip-.14*bridge+.449*wing-.42*upper+.659*fold-1.071*corner
-          -.641*bell(2.3,1438.1,14.2,4.021)-.48*bell(.0,1425.7,4.1,5.3)))
-    return np.column_stack((dx,dy,dz))*.001
+        -.641*bell(2.3,1438.1,14.2,4.021)-.48*bell(.0,1425.7,4.1,5.3)))
+    # The alar cartilage turns around the vestibule, and the inner
+    # margin advances toward the tip. Move the actual surface and carry
+    # the local mapping through the morph positions and their normals.
+    depth=(Z-145.19)/4.75
+    rel=(u-8.76+.663*depth-.176*signed)/4.22
+    trim=step(Z,135.3,140.7)*step(H,1470.3,1474.8)*(1.-step(H,1484.7,1493.4))
+    well=trim*np.exp(-rel*rel-depth*depth)
+    edge=bell(14.22,1478.83,3.93,4.85)*step(Z,135.97,143.18)
+    ring=bell(10.06,1478.76,7.43,5.9)*np.exp(-((Z-147.481)**2)/45)
+    convex=bell(9.17,1488.53,5.13,8.79)*step(Z,139.7,146.91)
+    crura=bell(3.61,1476.31,2.16,4.62)*step(Z,139.66,143.18)
+    asym=tip+.82*bridge+.21*convex
+    wingX=-well*(.946*depth+.95*rel+.714*depth*rel)+.516*edge+.294*convex
+    wingY=.32*well-.568*edge-.562*crura+.447*ring*depth+.57*convex
+    wingZ=well*(.43-.61*rel+.65*depth)+.472*tip-.181*edge-.49*convex
+    hollowX=front*(-.42*asym+signed*wingX)
+    hollowY=front*(wingY+signed*(.193*edge+.453*ring))
+    hollowZ=front*(wingZ+signed*(.246*convex-.231*edge))
+    # Soften the transition from the upper lip to the philtrum.
+    # The two upper lobes turn up very slightly at the centre and
+    # meet different pulls at the corners. Keep the mucosa behind
+    # them on the same displacement field through the lip seal.
+    mouthPlane=step(Z,112.,131.)*step(H,1401.,1414.)*(1.-step(H,1471.,1479.))
+    upperLip=bell(2.7,1457.27,15.6,7.23)
+    lowerLip=bell(3.1,1443.23,14.96,5.98)
+    cupidsBow=bell(4.92,1456.43,3.71,4.77)
+    split=bell(.1,1458.25,2.13,3.88)
+    cleft=bell(.2,1449.01,4.21,4.29)
+    sweep=bell(14.56,1450.21,6.71,6.21)
+    angle=bell(20.43,1451.87,6.8,6.6)
+    cheekPull=bell(30.2,1457.3,9.31,9.67)
+    tension=bell(7.25,1443.87,6.87,3.82)
+    chinPad=bell(4.3,1424.18,19.47,9.46)
+    lipX=mouthPlane*(signed*(-1.326*angle-.413*cheekPull-.331*sweep)-.159*cleft)
+    lipY=(mouthPlane*((.773+.578*signed)*angle+.27*cheekPull-.708*sweep
+        +.552*cupidsBow-.327*split-.76*cleft+.306*lowerLip-.363*upperLip))
+    lipZ=(mouthPlane*(-2.416*upperLip-1.631*lowerLip-.387*split+.37*cupidsBow
+        +.304*tension-.567*angle-.297*cheekPull+.666*chinPad-.543*cleft))
+    # Same rest-space support as the browser, including all relative keys.
+    inside=(y>1.398)&(y<1.516)&(z>.037)&(np.abs(x)<=.091)
+    changes=np.column_stack((dx+hollowX+lipX,dy+hollowY+lipY,dz+hollowZ+lipZ))*.001
+    return np.where(inside[:,None],changes,0.)
 
 def shape_cage(data,samples):
     if not data.shape_keys or not data.shape_keys.use_relative:
