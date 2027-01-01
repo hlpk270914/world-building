@@ -1,0 +1,156 @@
+Three.js r188
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+Quay Sans CJK SC · project subset of Noto Sans CJK SC Regular by World Toolkit. OFL-1.1. Character map and unused outlines reduced, family renamed. Original copyrights and licence retained.
+4cfe8db9cc30026e27fa9f4504d60bc6860d49e15702499f269a8d810ca4eee1
+Noto Sans CJK SC Regular 2.004
+© 2014-2021 Adobe (http://www.adobe.com/). Noto is a trademark of Google Inc.
+https://github.com/notofonts/noto-cjk/blob/main/Sans/LICENSE
+SIL Open Font License 1.1
+=========================
+
+PREAMBLE
+
+The goals of the Open Font License (OFL) are to stimulate worldwide development of collaborative font projects, to support the font creation efforts of academic and linguistic communities, and to provide a free and open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and redistributed freely as long as they are not sold by themselves. The fonts, including any derivative works, can be bundled, embedded, redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives, however, cannot be released under any other type of license. The requirement for fonts to remain under this license does not apply to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+“Font Software” refers to the set of files released by the Copyright Holder(s) under this license and clearly marked as such. This may include source files, build scripts and documentation.
+
+“Reserved Font Name” refers to any names specified as such after the copyright statement(s).
+
+“Original Version” refers to the collection of Font Software components as distributed by the Copyright Holder(s).
+
+“Modified Version” refers to any derivative made by adding to, deleting, or substituting – in part or in whole – any of the components of the Original Version, by changing formats or by porting the Font Software to a new environment.
+
+“Author” refers to any designer, engineer, programmer, technical writer or other person who contributed to the Font Software.
+
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining a copy of the Font Software, to use, study, copy, merge, embed, modify, redistribute, and sell modified and unmodified copies of the Font Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components, in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled, redistributed and/or sold with any software, provided that each copy contains the above copyright notice and this license. These can be included either as stand-alone text files, human-readable headers or in the appropriate machine-readable metadata fields within text or binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font Name(s) unless explicit written permission is granted by the corresponding Copyright Holder. This restriction only applies to the primary font name as presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font Software shall not be used to promote, endorse or advertise any Modified Version, except to acknowledge the contribution(s) of the Copyright Holder(s) and the Author(s) or with their explicit written permission.
+
+5) The Font Software, modified or unmodified, in part or in whole, must be distributed entirely under this license, and must not be distributed under any other license. The requirement for fonts to remain under this license does not apply to any document created using the Font Software.
+
+TERMINATION
+
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+
+THE FONT SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+
+
+© 2003-2009 SIL International, all rights reserved, unless otherwise noted elsewhere on this page.
+Provided by SIL’s Non-Roman Script Initiative. Contact us at nrsi@sil.org.
+
+meshoptimizer
+MIT License
+
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+MPFB 2.0.18 · bundled core assets CC0-1.0. MPFB code is not in the player.
+https://github.com/makehumancommunity/mpfb2/blob/d0a32e57a7f915cb2f2b95410e2117648c7bbb7e/LICENSE.md
+
+
+Material references / CC0-1.0
+fine_grained_wood-Diffuse.jpg   Rob Tuytel   https://polyhaven.com/a/fine_grained_wood   CC0-1.0   d97b1ab2c5206ac43bc0c42f21878da14f4d02497fd21396399406c03f3755a9
+fine_grained_wood-nor_gl.jpg   Rob Tuytel   https://polyhaven.com/a/fine_grained_wood   CC0-1.0   c76fcd29434978227db5a35b5b0238da1bee0fb5fa8cdfc6819a76c7ef723f3c
+fine_grained_wood-arm.jpg   Rob Tuytel   https://polyhaven.com/a/fine_grained_wood   CC0-1.0   69fa4899a24fe3383bd8573c3068b107b387a576ab44adcc6b3bda2bac1dd43f
+grey_plaster_02-Diffuse.jpg   Rob Tuytel   https://polyhaven.com/a/grey_plaster_02   CC0-1.0   c455b6513a37908480eedd59f697719649aca97d3c76525718a77d7d600e2d22
+grey_plaster_02-nor_gl.jpg   Rob Tuytel   https://polyhaven.com/a/grey_plaster_02   CC0-1.0   f827876a78beebdbfca173ded1cd448117b433a0f9772a7c866bca91cb27884a
+grey_plaster_02-arm.jpg   Rob Tuytel   https://polyhaven.com/a/grey_plaster_02   CC0-1.0   0feeee077170b08bf56e1027a8aa67ad3c89648ba6dd202cf7544f82103a8e22
+kloofendal_misty_morning_puresky-hdri.hdr   Greg Zaal   https://polyhaven.com/a/kloofendal_misty_morning_puresky   CC0-1.0   a59683cd08861fb18d69ee8f3938f50ec81c6feda5381e8b8576f340d5a25bb1
+mossy_stone_wall-Diffuse.jpg   Amal Kumar   https://polyhaven.com/a/mossy_stone_wall   CC0-1.0   7240e55cfc662ea403600fc7d5143f72983fbe8098d55fc6ccae75d21421dce4
+mossy_stone_wall-nor_gl.jpg   Amal Kumar   https://polyhaven.com/a/mossy_stone_wall   CC0-1.0   e159e429269bc933743ee47051b4081261e6131e994242bf26e05ab0a0df4542
+mossy_stone_wall-arm.jpg   Amal Kumar   https://polyhaven.com/a/mossy_stone_wall   CC0-1.0   c76fd89a80b95a1daa63af4b467a97117322207a04f7d59b86a5db160bbe8001
+rough_wood-Diffuse.jpg   Rob Tuytel   https://polyhaven.com/a/rough_wood   CC0-1.0   abc46d8e3163d911220f4ec3a4043b68d2b0c6d750513f80871211acfefb2a98
+rough_wood-nor_gl.jpg   Rob Tuytel   https://polyhaven.com/a/rough_wood   CC0-1.0   3d1c6f098b66d93e52071b41834dd14a424d8cd2f7c4130c62dc062acfa65011
+rough_wood-arm.jpg   Rob Tuytel   https://polyhaven.com/a/rough_wood   CC0-1.0   3d64915bf2898e6068fa4a55f9ffdd3361170265b47e145852eb3ef5e6196560
+seaworn_stone_tiles-Diffuse.jpg   Dimitrios Savva   https://polyhaven.com/a/seaworn_stone_tiles   CC0-1.0   628b7b1c5cde826f35fb88315dc7ff1dc560cce91b4f9f38c483e17532552d96
+seaworn_stone_tiles-nor_gl.jpg   Dimitrios Savva   https://polyhaven.com/a/seaworn_stone_tiles   CC0-1.0   0c696f41536c4e2701e154dbb949864eefd9b7e535baf8da47d9158465e206cb
+seaworn_stone_tiles-arm.jpg   Dimitrios Savva   https://polyhaven.com/a/seaworn_stone_tiles   CC0-1.0   deb935a6e4f2cbe86e7e30d7b9a802b86199e4b8ddbca70f005eb53dd0a5324f
+people/skins/middleage_asian_male/middleage_asian_male.mhmat   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   341a041eeb9c4bb51133fafb4d61e859a36dbd142c75c7cef4531606143c4e22
+people/skins/middleage_asian_male/middleage_lightskinned_male_diffuse2.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   e897c4cc1b6ad5d10a7d2b2be92402feda4e772e6582dfaf0a1e8fc4621d8097
+people/clothes/shoes06/shoes06_diffuse.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   0be0432efcd3be47c8e6f0015acd7f685735190be6bb8533ceca60b56cc269d1
+people/clothes/shoes06/shoes06.obj   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   5726aabac42ff489998d0a769545dea013961bbb71b9c6024d75170181a98818
+people/clothes/shoes06/shoes06.mhclo   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   c39144d8d9073474fb00a098954e6c4d8cc68c95ff6404eb3a984dd7870be3fd
+people/clothes/shoes06/shoes06.mhw   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   4dddd303436b344bc2ee8142cde9b2f40d4086ea373e2330092a3af055368c5f
+people/clothes/shoes06/shoes06.mhmat   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   964f6279aa28cbb4da83d84e71328f31cf50c2831eaffa11c6c2077f96278611
+people/eyelashes/eyelashes01/eyelashes01.obj   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   f78f5b93fea1946fcae103d32c4f082dd9612a1ec2e7e2f90b03ebe59b0baf20
+people/eyelashes/eyelashes01/eyelashes01.mhclo   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   5a86b29c15649273d723084954b7fa7bf199112571d4f58539b46734d397ee6b
+people/eyelashes/eyelashes01/eyelashes01.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   4b69c0fff2648874460e9caf80c31413c444218a5c50afebc425aeaa65484a35
+people/eyelashes/eyelashes01/eyelashes01.mhmat   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   8029c99d94f3d87a1e81825fad6b90eec773ae6955a5b2592222ef237377e190
+people/hair/short02/short02.obj   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   48f979114adfa712165a69cc55c45a70831af1fb3cba8e2a89120f0c87407b64
+people/hair/short02/short02.mhclo   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   625736cdb73e6d094df6e5a2df18f371781f1d2cd37b0ae15795c5d7051c3ec2
+people/hair/short02/short02.mhmat   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   2ed04c8aad9c1a35d858ca72091525d32b1da3b61b5a031634dd528fd8530f6d
+people/hair/short02/short02_diffuse.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   47fe33831a3929567c733356dd66243116e05df2ace1f884ddca0080b728229f
+people/hair/short02/short02_normal.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   2cfac7619f8eec77dd90df979d912415058f4f0fc16940cba40a8eb1ae6d74b5
+people/eyebrows/eyebrow001/eyebrow001.obj   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   88b13146395133f3901715e11706cdfd293e5d6087ad7c5e01efe1485a26b513
+people/eyebrows/eyebrow001/eyebrow001.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   9940f7d0b1b223709a19b05156ba6f6e9e4dbdbced02d7574f4d51d72c58967b
+people/eyebrows/eyebrow001/eyebrow001.mhclo   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   54c8892c2ba577f4152d779ce1f20f7cd323beb8cbd9cb701796165c221b4f5b
+people/eyebrows/eyebrow001/eyebrow001.mhmat   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   976e5f4f1d3922d7a11c6e2db233f8b4584b068d00619d5749687e81c92d61fc
+people/eyes/materials/brown_eye.png   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   4659691c7295ad6206c78b003e5fd0e5f91dcd53032fa914a229bb48cabe424b
+people/eyes/high-poly/high-poly.obj   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   da2493215b708a344c33dc72f2a9a5b8fa985dcc5a70ad3b208995cf871da8e1
+people/eyes/high-poly/high-poly.mhclo   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   b183cfe37120ab726f9b3f2ea6cd3a64c44ce7b4bd91a77c841cf70c04f83a0d
+people/eyes/materials/brown.mhmat   makehuman_system   https://static.makehumancommunity.org/assets/assetpacks/makehuman_system_assets.html   CC0-1.0   4abad93ce50541c08127721e77bce035640c9f16bed16cd0f5524b1cd5908465
+https://creativecommons.org/publicdomain/zero/1.0/
